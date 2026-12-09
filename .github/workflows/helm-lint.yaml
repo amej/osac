@@ -216,6 +216,10 @@ jobs:
       working-directory: osac-installer
       run: uv run --project .. make billing-render-test
 
+    - name: Test Volume worker rendering
+      working-directory: osac-installer
+      run: make volume-worker-render-test
+
     - name: Test LVMS optional-path rendering
       working-directory: osac-installer
       run: uv run --project .. make lvms-optional-path-render-test
