@@ -218,6 +218,10 @@ operator:
   # for that cluster.
   csiInstall:
     enabled: false
+  # Hub VolumeReconciler worker pool; 10 is a rollout guardrail, not a VAST
+  # capacity recommendation.
+  volumeController:
+    maxConcurrentReconciles: 1
   configSecret:
     name: "osac-config"
     optional: true
