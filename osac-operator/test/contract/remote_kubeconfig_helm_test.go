@@ -31,16 +31,23 @@ import (
 // Helm chart with the given --set values.
 func renderOperatorDeployment(t *testing.T, setValues ...string) ([]byte, error) {
 	t.Helper()
+	valueArgs := make([]string, 0, 2*len(setValues))
+	for _, val := range setValues {
+		valueArgs = append(valueArgs, "--set", val)
+	}
+	return renderOperatorDeploymentWithArgs(t, valueArgs)
+}
+
+func renderOperatorDeploymentWithArgs(t *testing.T, valueArgs []string) ([]byte, error) {
+	t.Helper()
 	helmBin, err := exec.LookPath("helm")
 	if err != nil {
 		t.Fatalf("helm binary is required on PATH for Helm contract tests: %v", err)
 	}
 	chartDir := filepath.Join(repoRoot(), "osac-operator/charts/operator")
-	args := make([]string, 0, 5+2*len(setValues))
+	args := make([]string, 0, 5+len(valueArgs))
 	args = append(args, "template", "osac-operator", chartDir, "-s", "templates/deployment.yaml")
-	for _, val := range setValues {
-		args = append(args, "--set", val)
-	}
+	args = append(args, valueArgs...)
 	cmd := exec.Command(helmBin, args...)
 	return cmd.CombinedOutput()
 }

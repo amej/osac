@@ -102,6 +102,11 @@ vendorCSI:
       # Key in a supplied ConfigMap. OpenShift injection uses service-ca.crt.
       key: service-ca.crt
 
+# Volume controller worker pool. The first release caps this opt-in at 10 as a
+# rollout guardrail; 1 preserves the previous serialized behavior.
+volumeController:
+  maxConcurrentReconciles: 1
+
 configSecret:
   name: "osac-config"
   optional: true
