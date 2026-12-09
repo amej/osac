@@ -624,6 +624,20 @@
             "minLength": 1
           }
         },
+        "volumeController": {
+          "type": "object",
+          "description": "Hub Volume controller worker configuration",
+          "properties": {
+            "maxConcurrentReconciles": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10,
+              "default": 1,
+              "description": "Maximum concurrent Volume reconciles. Valid values are 1 through 10; 10 is a rollout guardrail, not a vendor capacity recommendation."
+            }
+          },
+          "additionalProperties": false
+        },
         "global": {
           "type": "object",
           "description": "Helm-injected global values (passed automatically to subcharts)"

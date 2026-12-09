@@ -11,6 +11,10 @@ metadata:
 {{- if and .Values.remoteClusterKubeconfigSecretName (not .Values.remoteClusterKubeconfig) }}
 {{- fail "remoteClusterKubeconfig is required when remoteClusterKubeconfigSecretName is set" }}
 {{- end }}
+{{- $volumeMaxConcurrentReconciles := 1 }}
+{{- with .Values.volumeController }}
+{{- $volumeMaxConcurrentReconciles = .maxConcurrentReconciles | default 1 }}
+{{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
@@ -159,6 +163,8 @@ spec:
             valueFrom:
               fieldRef:
                 fieldPath: metadata.namespace
+          - name: OSAC_VOLUME_MAX_CONCURRENT_RECONCILES
+            value: {{ $volumeMaxConcurrentReconciles | quote }}
           - name: OSAC_ENABLE_CLUSTER_CONTROLLER
             value: {{ include "osac-operator.controllerEnabled" (list . "clusterOrder" "caas") | quote }}
           - name: OSAC_ENABLE_FULFILLMENT_TRUST_RECONCILER

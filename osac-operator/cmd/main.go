@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,6 +86,9 @@ const (
 	envClusterOrderNamespace      = "OSAC_CLUSTER_ORDER_NAMESPACE"
 	envBareMetalInstanceNamespace = "OSAC_BARE_METAL_INSTANCE_NAMESPACE"
 	envVolumeNamespace            = "OSAC_VOLUME_NAMESPACE"
+	// envVolumeMaxConcurrentReconciles controls the worker pool used only by
+	// the Volume controller. Unset preserves controller-runtime's default of 1.
+	envVolumeMaxConcurrentReconciles = "OSAC_VOLUME_MAX_CONCURRENT_RECONCILES"
 	// envStorageConfigNamespace is the namespace holding the per-tenant
 	// "lvms-tenant-config-<tenant>" Secrets the storage controller reads.
 	envStorageConfigNamespace = "OSAC_STORAGE_CONFIG_NAMESPACE"
@@ -95,6 +99,10 @@ const (
 	// defaultStorageConfigNamespace mirrors the osac-aap/storage controller
 	// default used when OSAC_STORAGE_CONFIG_NAMESPACE is unset
 	defaultStorageConfigNamespace = "osac-system"
+	// defaultVolumeMaxConcurrentReconciles and maxVolumeMaxConcurrentReconciles
+	// define the first release's rollout guardrail for Volume provisioning.
+	defaultVolumeMaxConcurrentReconciles = 1
+	maxVolumeMaxConcurrentReconciles     = 10
 
 	// AAP configuration
 	envAAPURL                 = "OSAC_AAP_URL"
@@ -708,6 +716,10 @@ func setupControllers(
 	mgr mcmanager.Manager, grpcConn grpc.ClientConnInterface,
 	flags *controllerFlags, maxJobHistory int, fulfillmentTrustSourceName string,
 ) error {
+	volumeWorkers, err := volumeMaxConcurrentReconciles()
+	if err != nil {
+		return fmt.Errorf("volume controller configuration: %w", err)
+	}
 	if flags.Cluster || flags.ComputeInstance || flags.BareMetalInstance {
 		if err := controller.RegisterAutoExternalIPAttachmentOwnerIndex(mgr.GetLocalManager().GetFieldIndexer()); err != nil {
 			return fmt.Errorf("register ExternalIPAttachment owner index: %w", err)
@@ -765,7 +777,7 @@ func setupControllers(
 		}
 	}
 	if flags.Volume {
-		if err := setupVolumeControllers(mgr, grpcConn); err != nil {
+		if err := setupVolumeControllers(mgr, grpcConn, volumeWorkers); err != nil {
 			return fmt.Errorf("volume controllers: %w", err)
 		}
 	}
@@ -785,9 +797,15 @@ func setupControllers(
 // setupVolumeControllers registers the Volume resource controller and, when
 // grpcConn is set, the Volume feedback controller. Vendor implementations are
 // selected by the provider-keyed registry built from OSAC_VENDOR_CONTROLLERS.
-func setupVolumeControllers(mgr mcmanager.Manager, grpcConn grpc.ClientConnInterface) error {
+func setupVolumeControllers(
+	mgr mcmanager.Manager,
+	grpcConn grpc.ClientConnInterface,
+	maxConcurrentReconciles int,
+) error {
 	localMgr := mgr.GetLocalManager()
 	volumeNamespace := os.Getenv(envVolumeNamespace)
+	setupLog.Info("configured Volume controller worker concurrency",
+		"controller", "volume", "workers", maxConcurrentReconciles)
 
 	if grpcConn != nil {
 		if err := controller.NewVolumeFeedbackReconciler(
@@ -831,10 +849,39 @@ func setupVolumeControllers(mgr mcmanager.Manager, grpcConn grpc.ClientConnInter
 		mgr,
 		volumeNamespace,
 		provisioners,
+		maxConcurrentReconciles,
 	).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("volume controller: %w", err)
 	}
 	return nil
+}
+
+func volumeMaxConcurrentReconciles() (int, error) {
+	value, set := os.LookupEnv(envVolumeMaxConcurrentReconciles)
+	return parseVolumeMaxConcurrentReconciles(value, set)
+}
+
+func parseVolumeMaxConcurrentReconciles(value string, set bool) (int, error) {
+	if !set {
+		return defaultVolumeMaxConcurrentReconciles, nil
+	}
+	if value == "" {
+		return 0, invalidVolumeMaxConcurrentReconcilesError(value)
+	}
+	workers, err := strconv.Atoi(value)
+	if err != nil || workers < defaultVolumeMaxConcurrentReconciles || workers > maxVolumeMaxConcurrentReconciles {
+		return 0, invalidVolumeMaxConcurrentReconcilesError(value)
+	}
+	return workers, nil
+}
+
+func invalidVolumeMaxConcurrentReconcilesError(value string) error {
+	return fmt.Errorf("%s must be an integer between %d and %d inclusive, got %q",
+		envVolumeMaxConcurrentReconciles,
+		defaultVolumeMaxConcurrentReconciles,
+		maxVolumeMaxConcurrentReconciles,
+		value,
+	)
 }
 
 // newVendorProvisionerRegistry constructs the provider implementations known

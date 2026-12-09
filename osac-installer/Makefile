@@ -830,9 +830,64 @@ helm-template: helm-infra-deps ## Dry-run render all templates
 	helm template osac-infra $(INFRA_CHART)
 	helm template osac $(OSAC_CHART) --values $(HELM_VALIDATION_VALUES)
 
+.PHONY: volume-worker-render-test
+volume-worker-render-test: helm-osac-deps ## Check Hub Volume controller worker rendering
+	@set -euo pipefail; \
+		default_render="$$(mktemp)"; \
+		override_render="$$(mktemp)"; \
+		error_render="$$(mktemp)"; \
+		trap 'rm -f "$$default_render" "$$override_render" "$$error_render"' EXIT; \
+		assert_helm_failure() { \
+			expected="$$1"; shift; \
+			if "$$@" >/dev/null 2>"$$error_render"; then \
+				printf 'Helm unexpectedly accepted invalid values; expected error pattern: %s\n' "$$expected" >&2; \
+				exit 1; \
+			fi; \
+			if ! rg -q -- "$$expected" "$$error_render"; then \
+				printf 'Helm failed without the expected error pattern: %s\n' "$$expected" >&2; \
+				cat "$$error_render" >&2; \
+				exit 1; \
+			fi; \
+		}; \
+		helm template osac $(OSAC_CHART) \
+			--values $(OSAC_CHART)/ci/default-values.yaml \
+			--set ui.enabled=false > "$$default_render"; \
+		rg -Uq 'name: OSAC_VOLUME_MAX_CONCURRENT_RECONCILES\n[[:blank:]]+value: "1"' "$$default_render"; \
+		helm template osac $(OSAC_CHART) \
+			--values $(OSAC_CHART)/ci/default-values.yaml \
+			--set ui.enabled=false \
+			--set operator.volumeController.maxConcurrentReconciles=10 > "$$override_render"; \
+		rg -Uq 'name: OSAC_VOLUME_MAX_CONCURRENT_RECONCILES\n[[:blank:]]+value: "10"' "$$override_render"; \
+		assert_helm_failure 'operator[./]volumeController[./]maxConcurrentReconciles' \
+			helm template osac $(OSAC_CHART) \
+			--values $(OSAC_CHART)/ci/default-values.yaml \
+			--set ui.enabled=false \
+			--set-string operator.volumeController.maxConcurrentReconciles=; \
+		assert_helm_failure 'operator[./]volumeController[./]maxConcurrentReconciles' \
+			helm template osac $(OSAC_CHART) \
+			--values $(OSAC_CHART)/ci/default-values.yaml \
+			--set ui.enabled=false \
+			--set operator.volumeController.maxConcurrentReconciles=0; \
+		assert_helm_failure 'operator[./]volumeController[./]maxConcurrentReconciles' \
+			helm template osac $(OSAC_CHART) \
+			--values $(OSAC_CHART)/ci/default-values.yaml \
+			--set ui.enabled=false \
+			--set operator.volumeController.maxConcurrentReconciles=11; \
+		assert_helm_failure 'operator[./]volumeController[./]maxConcurrentReconciles' \
+			helm template osac $(OSAC_CHART) \
+			--values $(OSAC_CHART)/ci/default-values.yaml \
+			--set ui.enabled=false \
+			--set-string operator.volumeController.maxConcurrentReconciles=1.5; \
+		assert_helm_failure 'operator[./]volumeController[./]maxConcurrentReconciles' \
+			helm template osac $(OSAC_CHART) \
+			--values $(OSAC_CHART)/ci/default-values.yaml \
+			--set ui.enabled=false \
+			--set-string operator.volumeController.maxConcurrentReconciles=not-a-number; \
+		echo 'Volume worker render checks passed.'
+
 # Schema-error patterns accept Helm 3 dotted paths and Helm 4 JSON pointers.
 .PHONY: csi-render-test
-csi-render-test: helm-deps helm-infra-deps ## Verify CSI and storage-provider chart rendering
+csi-render-test: volume-worker-render-test helm-deps helm-infra-deps ## Verify CSI and storage-provider chart rendering
 	@set -euo pipefail; \
 		caas_render="$$(mktemp)"; \
 		vmaas_render="$$(mktemp)"; \

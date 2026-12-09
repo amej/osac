@@ -167,6 +167,15 @@ existing CR or waiting for a terminating one. A crash before context is saved
 can leave an untracked LogicalVolume; the volume-UID label and owner/tenant
 annotations preserve its identity for cleanup.
 
+### Volume controller concurrency
+
+- `OSAC_VOLUME_MAX_CONCURRENT_RECONCILES` — maximum number of concurrent
+  Volume reconciles for distinct Volume resources (default: `1`). Valid values
+  are integers `1` through `10`. Invalid or empty values fail operator startup.
+  Changing the value requires an operator restart; it is not hot-reloaded.
+  The setting affects only the Hub `VolumeReconciler`; it does not configure the
+  Target CSI driver or other operator controllers.
+
 ### Controller enable flags
 
 Each controller can be enabled or disabled. If none of these are set, all

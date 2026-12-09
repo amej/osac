@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
+	mccontroller "sigs.k8s.io/multicluster-runtime/pkg/controller"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -132,10 +133,11 @@ type VendorDeleteVolumeRequest struct {
 // controller to requeue while that state becomes ready.
 type VolumeReconciler struct {
 	client.Client
-	Scheme             *runtime.Scheme
-	mgr                mcmanager.Manager
-	VolumeNamespace    string
-	VendorProvisioners VendorProvisionerRegistry
+	Scheme                  *runtime.Scheme
+	mgr                     mcmanager.Manager
+	VolumeNamespace         string
+	VendorProvisioners      VendorProvisionerRegistry
+	MaxConcurrentReconciles int
 }
 
 // NewVolumeReconciler creates a new reconciler for Volume resources. The
@@ -146,6 +148,7 @@ func NewVolumeReconciler(
 	mgr mcmanager.Manager,
 	volumeNamespace string,
 	provisioners VendorProvisionerRegistry,
+	maxConcurrentReconciles int,
 ) *VolumeReconciler {
 	if mgr == nil {
 		panic("mgr must not be nil")
@@ -154,11 +157,12 @@ func NewVolumeReconciler(
 		volumeNamespace = defaultVolumeNamespace
 	}
 	return &VolumeReconciler{
-		Client:             mgr.GetLocalManager().GetClient(),
-		Scheme:             mgr.GetLocalManager().GetScheme(),
-		mgr:                mgr,
-		VolumeNamespace:    volumeNamespace,
-		VendorProvisioners: provisioners,
+		Client:                  mgr.GetLocalManager().GetClient(),
+		Scheme:                  mgr.GetLocalManager().GetScheme(),
+		mgr:                     mgr,
+		VolumeNamespace:         volumeNamespace,
+		VendorProvisioners:      provisioners,
+		MaxConcurrentReconciles: maxConcurrentReconciles,
 	}
 }
 
@@ -488,6 +492,9 @@ func VolumeNamespacePredicate(namespace string) predicate.Predicate {
 // watch without LVMS would make manager startup depend on an absent CRD.
 func (r *VolumeReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	builder := mcbuilder.ControllerManagedBy(mgr).
+		WithOptions(mccontroller.Options{
+			MaxConcurrentReconciles: r.MaxConcurrentReconciles,
+		}).
 		For(&v1alpha1.Volume{},
 			mcbuilder.WithPredicates(VolumeNamespacePredicate(r.VolumeNamespace)),
 			mcbuilder.WithEngageWithLocalCluster(true),
