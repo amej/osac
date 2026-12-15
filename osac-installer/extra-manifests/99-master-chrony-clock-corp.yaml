@@ -1,0 +1,30 @@
+# Copyright Contributors to the Open Sovereign AI Cloud project.
+# SPDX-License-Identifier: Apache-2.0
+
+# NTP sync for corp network — replaces the default pool which is blocked on
+# test-infra subnets. For HyperShift SNOs, wrap this file in a ConfigMap and
+# reference it from HostedCluster.spec.config or NodePool.spec.config on the
+# management cluster. For assisted-installer SNOs, use
+# additionalNTPSources: [clock.corp.redhat.com] in install-config.yaml instead.
+# See docs/agent-context/ntp-configuration.md.
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  labels:
+    machineconfiguration.openshift.io/role: master
+  name: 99-master-chrony-clock-corp
+spec:
+  config:
+    ignition:
+      version: 3.2.0
+    storage:
+      files:
+      - path: /etc/chrony.conf
+        mode: 420
+        overwrite: true
+        contents:
+          source: data:text/plain;charset=utf-8;base64,c2VydmVyIGNsb2NrLmNvcnAucmVkaGF0LmNvbSBpYnVyc3QKZHJpZnRmaWxlIC92YXIvbGliL2Nocm9ueS9kcmlmdAptYWtlc3RlcCAxLjAgMwpydGNzeW5jCmtleWZpbGUgL2V0Yy9jaHJvbnkua2V5cwpsZWFwc2VjdHogcmlnaHQvVVRDCm50c2R1bXBkaXIgL3Zhci9saWIvY2hyb255CmxvZ2RpciAvdmFyL2xvZy9jaHJvbnkK
+    systemd:
+      units:
+      - name: chronyd.service
+        enabled: true
