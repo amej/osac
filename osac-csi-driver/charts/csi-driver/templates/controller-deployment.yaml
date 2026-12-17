@@ -89,6 +89,9 @@ spec:
           args:
             - "--csi-endpoint=unix:///csi/osac/csi.sock"
             - "--node-id=controller"
+            {{- if .Values.controller.metrics.enabled }}
+            - "--metrics-address={{ .Values.controller.metrics.address }}"
+            {{- end }}
             {{- if .Values.controller.clusterID }}
             - "--cluster-id={{ .Values.controller.clusterID }}"
             {{- end }}
@@ -122,6 +125,11 @@ spec:
             - "--tenant={{ .Values.controller.tenant }}"
             {{- end }}
             - "--v=2"
+          {{- if .Values.controller.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: {{ trimPrefix ":" .Values.controller.metrics.address | int }}
+          {{- end }}
           {{- if $configured }}
           env:
             {{- if $configMapName }}

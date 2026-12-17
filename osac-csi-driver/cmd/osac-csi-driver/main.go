@@ -19,10 +19,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/oauth"
 	experimentalcredentials "google.golang.org/grpc/experimental/credentials"
+	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 
 	"github.com/osac-project/osac/osac-csi-driver/pkg/driver"
 	"github.com/osac-project/osac/osac-csi-driver/pkg/fulfillment"
+	"github.com/osac-project/osac/osac-csi-driver/pkg/metrics"
 )
 
 var (
@@ -66,6 +68,9 @@ func main() {
 	tenant := flag.String("tenant", "",
 		"The only tenant the controller acts for. When set, volumes are created for this tenant, "+
 			"a StorageClass naming another tenant is rejected, and volumes owned by other tenants are refused")
+	metricsAddress := flag.String("metrics-address", "",
+		"Address for the Prometheus metrics endpoint (example: ':8081'). "+
+			"The endpoint is disabled when empty")
 
 	flag.Parse()
 
@@ -152,9 +157,44 @@ func main() {
 		klog.Fatalf("Failed to create driver: %v", err)
 	}
 
+	if *metricsAddress != "" {
+		metricsSrv, err := metrics.Serve(*metricsAddress)
+		if err != nil {
+			klog.Fatalf("Failed to start metrics endpoint: %v", err)
+		}
+		defer func() {
+			if err := metricsSrv.Close(); err != nil {
+				klog.Errorf("Closing metrics endpoint: %v", err)
+			}
+		}()
+	}
+
 	if err := d.Run(); err != nil {
 		klog.Fatalf("Failed to run driver: %v", err)
 	}
+}
+
+// fulfillmentMetricsInterceptor records the client-side duration of every
+// unary call the driver makes to the fulfillment private API, labeled by
+// full method and gRPC status code. It complements the server-side
+// inbound_unary_request_duration metrics exposed by the fulfillment service:
+// the difference between the two is the network path plus token handling,
+// which only the client can see.
+func fulfillmentMetricsInterceptor(
+	ctx context.Context,
+	method string,
+	req interface{},
+	reply interface{},
+	cc *grpc.ClientConn,
+	invoker grpc.UnaryInvoker,
+	opts ...grpc.CallOption,
+) error {
+	start := time.Now()
+	err := invoker(ctx, method, req, reply, cc, opts...)
+	metrics.FulfillmentRequestDuration.
+		WithLabelValues(method, status.Code(err).String()).
+		Observe(time.Since(start).Seconds())
+	return err
 }
 
 // validateFlags validates the fulfillment flags for the selected driver mode.
@@ -229,6 +269,7 @@ func dialFulfillment(
 	// See https://github.com/grpc/grpc-go/issues/434
 	dialOpts := []grpc.DialOption{
 		grpc.WithTransportCredentials(experimentalcredentials.NewTLSWithALPNDisabled(tlsCfg)),
+		grpc.WithUnaryInterceptor(fulfillmentMetricsInterceptor),
 	}
 
 	if clientID != "" && clientSecretFile != "" && issuerURL != "" {

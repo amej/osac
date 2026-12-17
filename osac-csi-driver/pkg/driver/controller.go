@@ -13,6 +13,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/osac-project/osac/osac-csi-driver/pkg/fulfillment"
+	"github.com/osac-project/osac/osac-csi-driver/pkg/metrics"
 	"github.com/osac-project/osac/osac-csi-driver/pkg/proxy"
 )
 
@@ -651,8 +652,15 @@ func resolvedVolumeProvider(vol *fulfillment.VolumeInfo) string {
 }
 
 func (c *ControllerServer) pollVolumeUntilAvailable(ctx context.Context, volumeID string) (*fulfillment.VolumeInfo, error) {
+	start := time.Now()
+	iterations := 0
+	defer func() {
+		metrics.PollDuration.Observe(time.Since(start).Seconds())
+		metrics.PollIterations.Observe(float64(iterations))
+	}()
 	interval := c.pollInitialInterval
 	for {
+		iterations++
 		vol, err := c.volumes.GetVolume(ctx, volumeID)
 		if err != nil {
 			klog.Errorf("Failed to get volume %s while waiting for provisioning: %v", volumeID, err)

@@ -57,6 +57,14 @@ controller:
   # cluster as their owner. Empty creates volumes with no owner.
   clusterID: ""
   vendorSockets: ""
+  # Prometheus instrumentation for the osac-csi-driver container: per-CSI-call
+  # durations (including the CreateVolume poll-until-Available wait), the
+  # fulfillment client-side call durations, poll-loop statistics, and the
+  # standard Go runtime/process collectors. Disabled by default; enabling
+  # adds --metrics-address and a container port to the controller deployment.
+  metrics:
+    enabled: false
+    address: ":8081"
   # Comma-separated backend=endpoint pairs for vendor CSI controllers, used to
   # proxy attach/detach (ControllerPublish/UnpublishVolume). The routing key is
   # the "osac.backend" volume-context value, which is the StorageBackend provider

@@ -9,12 +9,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	csi "github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 
 	"github.com/osac-project/osac/osac-csi-driver/pkg/fulfillment"
+	"github.com/osac-project/osac/osac-csi-driver/pkg/metrics"
 	"github.com/osac-project/osac/osac-csi-driver/pkg/proxy"
 )
 
@@ -191,8 +194,11 @@ func loggingInterceptor(
 	info *grpc.UnaryServerInfo,
 	handler grpc.UnaryHandler,
 ) (any, error) {
+	start := time.Now()
 	klog.Infof("gRPC call: %s", info.FullMethod)
 	resp, err := handler(ctx, req)
+	metrics.CSIRequestDuration.WithLabelValues(info.FullMethod, status.Code(err).String()).
+		Observe(time.Since(start).Seconds())
 	if err != nil {
 		klog.Errorf("gRPC call %s failed: %v", info.FullMethod, err)
 	} else {
