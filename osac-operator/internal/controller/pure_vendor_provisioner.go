@@ -329,7 +329,10 @@ func (p *PureVendorProvisioner) readTenantConfig(ctx context.Context, tenant str
 }
 
 // dialPureVendorController is the production pureVendorDialer. Per-tenant Pure
-// controllers are reached over plaintext in-cluster gRPC.
+// controllers are reached over plaintext in-cluster gRPC. The returned client
+// is wrapped with gRPC duration instrumentation (see volume_metrics.go); only
+// the RPC is measured, not the dial. Pure serves NFS volumes only, so the
+// protocol label is fixed to nfs.
 //
 // grpc.NewClient connects lazily, so the connection is established here, before
 // any request is built. A caller that gets a client knows its request can be
@@ -348,7 +351,7 @@ func dialPureVendorController(ctx context.Context, endpoint string) (vendorCSICl
 			return nil, nil, ErrVendorControllerUnreachable
 		}
 	}
-	return csi.NewControllerClient(conn), conn.Close, nil
+	return instrumentVendorCSIClient(csi.NewControllerClient(conn), storageProviderPure, v1alpha1.VolumeProtocolNFS), conn.Close, nil
 }
 
 // nfsVolumeCapability builds an NFS CSI volume capability from the CRD access mode.

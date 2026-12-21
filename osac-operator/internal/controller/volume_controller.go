@@ -265,6 +265,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 	} else {
 		res, err = r.handleDelete(ctx, vol)
 	}
+	observeVolumeReconcilePhase(vol.Status.Phase, res, err)
 
 	if !deleting && !equality.Semantic.DeepEqual(vol.Status, *oldstatus) {
 		log.Info("status requires update")
@@ -277,7 +278,10 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req mcreconcile.Reques
 	}
 	if deleting && !equality.Semantic.DeepEqual(vol.Status, *oldstatus) {
 		log.Info("status requires update during deletion")
-		if updateErr := r.Status().Update(ctx, vol); updateErr != nil {
+		start := time.Now()
+		updateErr := r.Status().Update(ctx, vol)
+		observeVolumeCRWrite(volumeWriteOperationStatusUpdate, updateErr, time.Since(start))
+		if updateErr != nil {
 			return res, errors.Join(err, client.IgnoreNotFound(updateErr))
 		}
 	}
@@ -305,7 +309,10 @@ func (r *VolumeReconciler) updateStatusWithConflictRetry(ctx context.Context, vo
 			return fmt.Errorf("volume %s changed during provisioning; reconcile again before updating status", vol.Name)
 		}
 		current.Status = *desiredStatus
-		return r.Status().Update(ctx, current)
+		start := time.Now()
+		err := r.Status().Update(ctx, current)
+		observeVolumeStatusWrite(err, time.Since(start))
+		return err
 	})
 }
 
@@ -325,7 +332,10 @@ func (r *VolumeReconciler) handleUpdate(ctx context.Context, vol *v1alpha1.Volum
 	log := ctrllog.FromContext(ctx)
 
 	if controllerutil.AddFinalizer(vol, osacVolumeFinalizer) {
-		if err := r.Update(ctx, vol); err != nil {
+		start := time.Now()
+		err := r.Update(ctx, vol)
+		observeVolumeSpecWrite(err, time.Since(start))
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -646,7 +656,10 @@ func (r *VolumeReconciler) handleDelete(ctx context.Context, vol *v1alpha1.Volum
 
 	if vol.Status.Phase == v1alpha1.VolumePhaseDeleted {
 		if controllerutil.RemoveFinalizer(vol, osacVolumeFinalizer) {
-			if err := r.Update(ctx, vol); err != nil {
+			start := time.Now()
+			err := r.Update(ctx, vol)
+			observeVolumeSpecWrite(err, time.Since(start))
+			if err != nil {
 				return ctrl.Result{}, err
 			}
 		}

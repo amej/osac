@@ -616,6 +616,8 @@ func toCSIAccessMode(mode v1alpha1.VolumeAccessMode) csi.VolumeCapability_Access
 // dialVendorController is the production vendorDialer. It applies protocol-
 // specific transport credentials, then waits until the connection is ready
 // before returning so callers know whether a request could have been sent.
+// The returned client is wrapped with gRPC duration instrumentation (see
+// volume_metrics.go); only the RPC is measured, not the dial.
 func (p *VastVendorProvisioner) dialVendorController(ctx context.Context, endpoint string, protocol v1alpha1.VolumeProtocol) (vendorCSIClient, func() error, error) {
 	creds, err := p.transportCredentials(endpoint, protocol)
 	if err != nil {
@@ -634,5 +636,5 @@ func (p *VastVendorProvisioner) dialVendorController(ctx context.Context, endpoi
 			return nil, nil, ErrVendorControllerUnreachable
 		}
 	}
-	return csi.NewControllerClient(conn), conn.Close, nil
+	return instrumentVendorCSIClient(csi.NewControllerClient(conn), storageProviderVAST, protocol), conn.Close, nil
 }
