@@ -1,0 +1,77 @@
+---
+# CSP-admin creation of CSP-owned StorageClasses for Pure FlashBlade NFS
+# through the Portworx PX-CSI driver, on the selected VMaaS target cluster
+# (the OpenShift cluster where tenant VMs run — never a CaaS/ClusterOrder
+# guest cluster). Run explicitly by a CSP administrator after
+# playbook_osac_install_pure_csi_driver.yml; OSAC discovers the classes
+# read-only (csp-managed labels) and never manages or deletes them. See the
+# pure_storage role README.md for the StorageClass parameter caveats.
+#
+# Required extra vars:
+#   pure_storage_csp_storage_tiers — non-empty list of tiers, each with a
+#     'name'; optional per tier: 'storageclass_name', 'parameters',
+#     'mount_options'
+#   remote_cluster_kubeconfig (or pure_storage_csi_kubeconfig) — target cluster
+#
+# Optional:
+#   pure_storage_csi_kubeconfig_insecure — skip TLS verification for the
+#     target kubeconfig (default false)
+#
+# The target kubeconfig may be passed three ways, in this precedence:
+#   1. remote_cluster_kubeconfig / pure_storage_csi_kubeconfig as a file path
+#      (local runs with -e);
+#   2. remote_cluster_kubeconfig as kubeconfig file content (the AAP
+#      create-pure-csp-storageclasses survey passes content, not a path);
+#   3. the storage-operations worker's mounted OSAC_REMOTE_CLUSTER_KUBECONFIG
+#      (REMOTE_CLUSTER_KUBECONFIG_SECRET_NAME), when the survey field is empty.
+- name: Create CSP-owned StorageClasses for the Pure CSI driver on the selected VMaaS target cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    pure_storage_csi_kubeconfig: >-
+      {{ remote_cluster_kubeconfig | default('') }}
+
+  module_defaults:
+    kubernetes.core.k8s:
+      kubeconfig: "{{ pure_storage_csi_kubeconfig }}"
+      validate_certs: "{{ false if (pure_storage_csi_kubeconfig_insecure | default(false) | bool) else omit }}"
+    kubernetes.core.k8s_info:
+      kubeconfig: "{{ pure_storage_csi_kubeconfig }}"
+      validate_certs: "{{ false if (pure_storage_csi_kubeconfig_insecure | default(false) | bool) else omit }}"
+
+  pre_tasks:
+    - name: Resolve the target kubeconfig from content, path or worker mount
+      # A survey or job var delivers kubeconfig *content* (it starts with
+      # "apiVersion:" or contains newlines); -e runs deliver a *path*. Write
+      # content to a temp file so the kubernetes.core modules always receive
+      # a path. Fall back to the storage-operations worker's mounted
+      # OSAC_REMOTE_CLUSTER_KUBECONFIG when neither is supplied.
+      ansible.builtin.set_fact:
+        pure_storage_csi_kubeconfig: >-
+          {{ remote_cluster_kubeconfig | osac.service.to_temp_file(suffix='.kubeconfig')
+             if (remote_cluster_kubeconfig | default('') is search('\n')
+                   or remote_cluster_kubeconfig | default('') is match('^apiVersion:'))
+             else (remote_cluster_kubeconfig | default('')
+                   if remote_cluster_kubeconfig | default('') | length > 0
+                   else lookup('ansible.builtin.env', 'OSAC_REMOTE_CLUSTER_KUBECONFIG')) }}
+      no_log: true
+
+    - name: Require an explicit target cluster kubeconfig
+      ansible.builtin.assert:
+        that:
+          - pure_storage_csi_kubeconfig | string | trim | length > 0
+        fail_msg: >-
+          Set remote_cluster_kubeconfig (or pure_storage_csi_kubeconfig) to the
+          selected VMaaS target cluster's kubeconfig — the OpenShift cluster
+          where tenant VMs run, never a CaaS/ClusterOrder guest cluster — or
+          configure REMOTE_CLUSTER_KUBECONFIG_SECRET_NAME so the
+          storage-operations worker mounts it. This playbook never targets
+          the AAP controller's default context implicitly.
+
+  tasks:
+    - name: Run the CSP-admin StorageClass creation tasks
+      ansible.builtin.include_role:
+        name: osac.templates.pure_storage
+        tasks_from: storageclass.yml
