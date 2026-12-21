@@ -78,3 +78,28 @@ pure_storage_nfs_version: "nfsvers=4.1"
 
 # TLS certificate validation for FlashBlade API
 pure_storage_validate_certs: "{{ lookup('env', 'PURE_VALIDATE_CERTS') | default('true', true) | bool }}"
+
+# ── CSP-admin Portworx PX-CSI install (install.yml / storageclass.yml) ──
+# These are used only by the CSP-admin entry points, never by tenant
+# onboarding. Verify the package, catalog source and channel on the target
+# OpenShift cluster (oc get packagemanifest portworx-operator) before relying
+# on these defaults; the install tasks re-verify them at runtime and fail with
+# an actionable message on mismatch.
+pure_storage_csi_operator_package: portworx-operator
+pure_storage_csi_operator_channel: stable
+pure_storage_csi_operator_catalog_source: certified-operators
+pure_storage_csi_operator_catalog_namespace: openshift-marketplace
+
+# Namespace receiving the Portworx Operator Subscription. The certified
+# Portworx CSV supports AllNamespaces only, so its Subscription stays
+# isolated from unrelated operator InstallPlans in openshift-operators.
+pure_storage_csi_operator_namespace: portworx-operator
+pure_storage_csi_operator_group: portworx-operator-group
+
+# Target namespace for the StorageCluster and px-pure-secret. Unlike the
+# settings above this has no default: install.yml fails fast when the CSP
+# admin has not set pure_storage_csi_target_namespace explicitly.
+
+# Resources created by install.yml.
+pure_storage_csi_secret_name: px-pure-secret
+pure_storage_storagecluster_name: px-pure-csi

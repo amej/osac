@@ -1,0 +1,325 @@
+---
+# CSP-admin installation of the Portworx PX-CSI driver for Pure FlashBlade NFS.
+#
+# Run explicitly by a CSP administrator on the selected VMaaS target cluster
+# — the OpenShift cluster where tenant VMs run — via
+# playbook_osac_install_pure_csi_driver.yml. This is the CSP-managed install
+# step: OSAC tenant onboarding never triggers it, OSAC discovers the
+# resulting StorageClasses read-only, and it never targets a CaaS/ClusterOrder
+# guest cluster (guest-cluster storage is a separate path).
+#
+# Required inputs (validated before any cluster access):
+#   pure_storage_flashblade_mgmt_endpoint — FlashBlade management API endpoint
+#   pure_storage_flashblade_nfs_endpoint  — FlashBlade NFS data endpoint
+#   pure_storage_flashblade_api_token     — Realm-scoped API token (never logged)
+#   pure_storage_realm                    — FlashBlade Realm holding the filesystems
+#   pure_storage_csi_target_namespace     — namespace for the StorageCluster and px-pure-secret
+#
+# Prerequisites are documented in the role README.md and are never
+# auto-remediated: NFS client (mount.nfs) on worker nodes, network
+# reachability to both FlashBlade endpoints, and the Portworx Operator
+# package on the target cluster's certified-operators catalog.
+#
+# FlashBlade NFS only; FlashArray block support is tracked separately. The
+# StorageCluster spec deliberately stays minimal: confirm on the target
+# bundle that it selects PX-CSI (not Portworx Enterprise) per the vendor
+# guide, and record the resolved CSV — see the README.md caveats.
+
+- name: Validate required FlashBlade inputs before any cluster access
+  ansible.builtin.assert:
+    that:
+      - pure_storage_flashblade_mgmt_endpoint is defined and pure_storage_flashblade_mgmt_endpoint | string | trim | length > 0
+      - pure_storage_flashblade_nfs_endpoint is defined and pure_storage_flashblade_nfs_endpoint | string | trim | length > 0
+      - pure_storage_flashblade_api_token is defined and pure_storage_flashblade_api_token | string | trim | length > 0
+      - pure_storage_realm is defined and pure_storage_realm | string | trim | length > 0
+      - pure_storage_csi_target_namespace is defined and pure_storage_csi_target_namespace | string | trim | length > 0
+    fail_msg: >-
+      pure_storage_flashblade_mgmt_endpoint, pure_storage_flashblade_nfs_endpoint,
+      pure_storage_flashblade_api_token, pure_storage_realm and
+      pure_storage_csi_target_namespace must all be set to non-empty values.
+
+# Preflight ownership before the first mutation: a run that will be rejected
+# for a foreign Secret must not have created the Subscription or namespaces
+# on the way to the rejection.
+- name: Read any existing FlashBlade credentials Secret
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    name: "{{ pure_storage_csi_secret_name }}"
+    namespace: "{{ pure_storage_csi_target_namespace }}"
+  register: _pure_csi_existing_secret
+  no_log: true
+
+- name: Refuse an unowned FlashBlade credentials Secret
+  when: >-
+    _pure_csi_existing_secret.resources | length > 0
+    and ((_pure_csi_existing_secret.resources[0].metadata.labels | default({}))
+         .get('app.kubernetes.io/managed-by', '') != 'osac-aap')
+  ansible.builtin.fail:
+    msg: >-
+      Secret {{ pure_storage_csi_target_namespace }}/{{
+      pure_storage_csi_secret_name }} already exists and was not created by
+      this playbook. Have its owner remove it, or take it over deliberately;
+      this playbook never overwrites credentials it does not own, so a Realm
+      or token change cannot silently repoint the driver.
+
+# The Realm field is mandatory for a Realm-scoped token: without it the driver
+# requests an array-scoped filesystem name and the array rejects it with
+# "Operation not permitted", or an array-admin token creates the filesystem
+# outside the Realm. The token is only handled in no_log tasks.
+- name: Assemble the FlashBlade pure.json payload
+  ansible.builtin.set_fact:
+    _pure_csi_pure_json: >-
+      {{ {
+        'FlashBlades': [{
+          'MgmtEndPoint': pure_storage_flashblade_mgmt_endpoint,
+          'NFSEndPoint': pure_storage_flashblade_nfs_endpoint,
+          'APIToken': pure_storage_flashblade_api_token,
+          'Realm': pure_storage_realm
+        }]
+      } | to_json }}
+  no_log: true
+
+- name: Ensure the Portworx Operator subscription namespace exists
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ pure_storage_csi_operator_namespace }}"
+
+- name: Ensure the PX-CSI target namespace exists
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ pure_storage_csi_target_namespace }}"
+
+# The certified Portworx CSV supports AllNamespaces only. Keep its Subscription
+# isolated from unrelated operator InstallPlans in openshift-operators.
+- name: Ensure the AllNamespaces OperatorGroup exists
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: operators.coreos.com/v1
+      kind: OperatorGroup
+      metadata:
+        name: "{{ pure_storage_csi_operator_group }}"
+        namespace: "{{ pure_storage_csi_operator_namespace }}"
+      spec:
+        targetNamespaces: []
+
+- name: Read the Portworx Operator PackageManifest from the target catalog
+  kubernetes.core.k8s_info:
+    api_version: packages.operators.coreos.com/v1
+    kind: PackageManifest
+    name: "{{ pure_storage_csi_operator_package }}"
+  register: _pure_csi_package_manifest
+
+- name: Require the package on the expected catalog and channel
+  ansible.builtin.assert:
+    that:
+      - _pure_csi_package_manifest.resources | length > 0
+      - >-
+        _pure_csi_package_manifest.resources[0].status.catalogSource | default('')
+        == pure_storage_csi_operator_catalog_source
+      - >-
+        _pure_csi_package_manifest.resources[0].status.channels | default([])
+        | selectattr('name', 'equalto', pure_storage_csi_operator_channel) | list | length > 0
+    fail_msg: >-
+      PackageManifest '{{ pure_storage_csi_operator_package }}' was not found on
+      catalog source '{{ pure_storage_csi_operator_catalog_source }}' with channel
+      '{{ pure_storage_csi_operator_channel }}' on the target cluster. Verify the
+      actual package, source and channel (oc get packagemanifest
+      {{ pure_storage_csi_operator_package }}) and set
+      pure_storage_csi_operator_package, pure_storage_csi_operator_channel and
+      pure_storage_csi_operator_catalog_source to the verified values.
+
+- name: Read any existing Portworx Operator Subscription
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1alpha1
+    kind: Subscription
+    name: "{{ pure_storage_csi_operator_package }}"
+    namespace: "{{ pure_storage_csi_operator_namespace }}"
+  register: _pure_csi_existing_subscription
+
+- name: Refuse an unmanaged Portworx Operator Subscription
+  when: >-
+    _pure_csi_existing_subscription.resources | length > 0
+    and not ((_pure_csi_existing_subscription.resources[0].metadata.labels | default({}))
+             .get('app.kubernetes.io/managed-by', '') == 'osac-aap')
+  ansible.builtin.fail:
+    msg: >-
+      Subscription {{ pure_storage_csi_operator_namespace }}/{{
+      pure_storage_csi_operator_package }} already exists and was not created by
+      this playbook. Have its owner remove it, or take over its management
+      deliberately; this playbook never reconciles a foreign Subscription.
+
+- name: Ensure the Portworx Operator Subscription uses the verified channel
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: "{{ pure_storage_csi_operator_package }}"
+        namespace: "{{ pure_storage_csi_operator_namespace }}"
+        labels:
+          app.kubernetes.io/managed-by: osac-aap
+          osac.openshift.io/native-csi-provider: pure
+      spec:
+        channel: "{{ pure_storage_csi_operator_channel }}"
+        installPlanApproval: Automatic
+        name: "{{ pure_storage_csi_operator_package }}"
+        source: "{{ pure_storage_csi_operator_catalog_source }}"
+        sourceNamespace: "{{ pure_storage_csi_operator_catalog_namespace }}"
+
+- name: Wait for OLM to install the Portworx Operator
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1alpha1
+    kind: Subscription
+    name: "{{ pure_storage_csi_operator_package }}"
+    namespace: "{{ pure_storage_csi_operator_namespace }}"
+  register: _pure_csi_subscription_status
+  retries: 60
+  delay: 10
+  until: >-
+    _pure_csi_subscription_status.resources | length > 0
+    and (_pure_csi_subscription_status.resources[0].status.currentCSV | default('', true) | length > 0)
+    and (_pure_csi_subscription_status.resources[0].status.installedCSV | default('', true) | length > 0)
+    and _pure_csi_subscription_status.resources[0].status.installedCSV
+        == _pure_csi_subscription_status.resources[0].status.currentCSV
+
+- name: Wait for the Portworx Operator CSV to report Succeeded
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1alpha1
+    kind: ClusterServiceVersion
+    name: "{{ _pure_csi_subscription_status.resources[0].status.installedCSV }}"
+    namespace: "{{ pure_storage_csi_operator_namespace }}"
+  register: _pure_csi_csv_status
+  retries: 30
+  delay: 10
+  until: >-
+    _pure_csi_csv_status.resources | length > 0
+    and _pure_csi_csv_status.resources[0].status.phase | default('') == 'Succeeded'
+
+# The FlashBlade credentials live in this same-namespace Secret, never in the
+# StorageCluster CR or any Helm values. The driver/operator reads pure.json
+# from here; the Secret must exist before the StorageCluster is created. The
+# ownership preflight above already refused a foreign Secret; a rerun with a
+# different Realm must be a deliberate owner action, not a silent overwrite.
+- name: Create or update the px-pure-secret FlashBlade credentials
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: "{{ pure_storage_csi_secret_name }}"
+        namespace: "{{ pure_storage_csi_target_namespace }}"
+        labels:
+          app.kubernetes.io/managed-by: osac-aap
+          osac.openshift.io/native-csi-provider: pure
+      type: Opaque
+      stringData:
+        pure.json: "{{ _pure_csi_pure_json }}"
+  no_log: true
+
+- name: Wait for the StorageCluster CRD to be established
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    name: storageclusters.core.libopenstorage.org
+  register: _pure_csi_storagecluster_crd
+  retries: 30
+  delay: 10
+  until: >-
+    _pure_csi_storagecluster_crd.resources | length > 0
+    and _pure_csi_storagecluster_crd.resources[0].status.conditions | default([])
+        | selectattr('type', 'equalto', 'Established')
+        | selectattr('status', 'equalto', 'True') | list | length > 0
+
+# The StorageCluster carries no credentials: the driver takes its FlashBlade
+# backend from the same-namespace px-pure-secret created above. As with the
+# Subscription and Secret, an unowned existing StorageCluster is never
+# reconciled by this playbook.
+- name: Read any existing PX-CSI StorageCluster
+  kubernetes.core.k8s_info:
+    api_version: core.libopenstorage.org/v1
+    kind: StorageCluster
+    name: "{{ pure_storage_storagecluster_name }}"
+    namespace: "{{ pure_storage_csi_target_namespace }}"
+  register: _pure_csi_existing_storagecluster
+
+- name: Refuse an unowned PX-CSI StorageCluster
+  when: >-
+    _pure_csi_existing_storagecluster.resources | length > 0
+    and ((_pure_csi_existing_storagecluster.resources[0].metadata.labels | default({}))
+         .get('app.kubernetes.io/managed-by', '') != 'osac-aap')
+  ansible.builtin.fail:
+    msg: >-
+      StorageCluster {{ pure_storage_csi_target_namespace }}/{{
+      pure_storage_storagecluster_name }} already exists and was not created
+      by this playbook. Have its owner remove it, or take it over
+      deliberately; this playbook never reconciles a foreign StorageCluster.
+
+- name: Ensure the PX-CSI StorageCluster exists
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: core.libopenstorage.org/v1
+      kind: StorageCluster
+      metadata:
+        name: "{{ pure_storage_storagecluster_name }}"
+        namespace: "{{ pure_storage_csi_target_namespace }}"
+        labels:
+          app.kubernetes.io/managed-by: osac-aap
+          osac.openshift.io/native-csi-provider: pure
+      spec: {}
+
+# Upstream distinguishes the StorageCluster phase (Running) from condition
+# types; accept either until the actual condition set is captured on the
+# target OpenShift/PX-CSI bundle (see README.md caveats).
+- name: Wait for the StorageCluster to become ready
+  kubernetes.core.k8s_info:
+    api_version: core.libopenstorage.org/v1
+    kind: StorageCluster
+    name: "{{ pure_storage_storagecluster_name }}"
+    namespace: "{{ pure_storage_csi_target_namespace }}"
+  register: _pure_csi_storagecluster_status
+  retries: 60
+  delay: 10
+  until: >-
+    _pure_csi_storagecluster_status.resources | length > 0
+    and (
+      (_pure_csi_storagecluster_status.resources[0].status.phase | default('')) == 'Running'
+      or _pure_csi_storagecluster_status.resources[0].status.conditions | default([])
+          | selectattr('type', 'equalto', 'Online')
+          | selectattr('status', 'equalto', 'True') | list | length > 0
+    )
+
+- name: Wait for the PX-CSI CSIDriver to be registered
+  kubernetes.core.k8s_info:
+    api_version: storage.k8s.io/v1
+    kind: CSIDriver
+    name: "{{ pure_storage_csi_provisioner }}"
+  register: _pure_csi_driver_registration
+  retries: 60
+  delay: 10
+  until: _pure_csi_driver_registration.resources | length > 0
+
+- name: Report the installed PX-CSI driver
+  ansible.builtin.debug:
+    msg: >-
+      Portworx PX-CSI installed: operator CSV
+      {{ _pure_csi_subscription_status.resources[0].status.installedCSV }}
+      is Succeeded, StorageCluster
+      {{ pure_storage_csi_target_namespace }}/{{ pure_storage_storagecluster_name }}
+      is ready, and CSIDriver {{ pure_storage_csi_provisioner }} is registered.
+      Record the resolved CSV for the lab run, then confirm the StorageCluster
+      selected PX-CSI (not Portworx Enterprise) and that the controller
+      consumed px-pure-secret, using the commands in the pure_storage role
+      README.md, before creating StorageClasses.

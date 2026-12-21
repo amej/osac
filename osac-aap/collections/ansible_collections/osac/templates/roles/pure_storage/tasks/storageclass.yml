@@ -1,0 +1,127 @@
+---
+# CSP-owned StorageClass creation for Pure FlashBlade NFS through the
+# Portworx PX-CSI driver, on the selected VMaaS target cluster (the
+# OpenShift cluster where tenant VMs run — never a CaaS/ClusterOrder guest
+# cluster). Run explicitly by a CSP administrator via
+# playbook_osac_create_pure_csp_storageclasses.yml, after the driver is
+# installed with install.yml. Classes carry the csp-managed tenant label so
+# OSAC discovers them read-only; OSAC never manages or deletes them.
+#
+# Required inputs (validated first):
+#   pure_storage_csp_storage_tiers — non-empty list of tiers; each item needs
+#     'name'. Optional per item: 'storageclass_name' (default
+#     pure-nfs-csp-managed-<name>), 'parameters' (StorageClass parameters),
+#     'mount_options'.
+#
+# The StorageClass parameter set must be confirmed against the PX-CSI vendor
+# documentation for the OpenShift/PX-CSI/Purity combination on the target
+# cluster before relying on any defaults; see the role README.md.
+
+# The AAP survey delivers the tiers as a JSON string; -e runs can pass a
+# list directly. Extra vars outrank set_fact, so the normalization must
+# happen where the value is consumed.
+- name: Normalize a JSON string tier list into a list
+  ansible.builtin.set_fact:
+    _pure_csp_storage_tiers: >-
+      {{ pure_storage_csp_storage_tiers | from_json
+         if pure_storage_csp_storage_tiers is string
+         else pure_storage_csp_storage_tiers }}
+
+- name: Validate the CSP storage tier inputs
+  ansible.builtin.assert:
+    that:
+      - >-
+        _pure_csp_storage_tiers is defined
+        and _pure_csp_storage_tiers | length > 0
+        and _pure_csp_storage_tiers | selectattr('name', 'undefined') | list | length == 0
+    fail_msg: >-
+      pure_storage_csp_storage_tiers must be a non-empty list of tiers, each
+      with a non-empty 'name' (for example [{name: gold}, {name: silver}]).
+
+# Two tiers resolving to the same effective StorageClass name would make the
+# later loop iteration silently overwrite the earlier one's parameters.
+- name: Reject duplicate effective StorageClass names
+  ansible.builtin.assert:
+    that:
+      - _pure_csp_effective_names | length == _pure_csp_effective_names | unique | length
+    fail_msg: >-
+      pure_storage_csp_storage_tiers resolves to duplicate StorageClass
+      names ({{ _pure_csp_effective_names | join(', ') }}); each tier needs a
+      unique name or storageclass_name.
+  vars:
+    _pure_csp_effective_names: >-
+      {%- set names = [] -%}
+      {%- for tier in _pure_csp_storage_tiers -%}
+      {%- set _ = names.append(tier.storageclass_name | default('pure-nfs-csp-managed-' ~ tier.name)) -%}
+      {%- endfor -%}
+      {{ names }}
+
+- name: Require the PX-CSI driver to be registered before creating classes
+  kubernetes.core.k8s_info:
+    api_version: storage.k8s.io/v1
+    kind: CSIDriver
+    name: "{{ pure_storage_csi_provisioner }}"
+  register: _pure_csp_csi_driver_check
+
+- name: Fail when the PX-CSI driver is not registered
+  when: _pure_csp_csi_driver_check.resources | length == 0
+  ansible.builtin.fail:
+    msg: >-
+      CSIDriver {{ pure_storage_csi_provisioner }} is not registered on the
+      target cluster. Install the driver first with
+      playbook_osac_install_pure_csi_driver.yml, or verify an existing
+      installation with: kubectl get csidriver {{ pure_storage_csi_provisioner }}
+
+- name: Read existing StorageClasses for the requested tier names
+  kubernetes.core.k8s_info:
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+    name: "{{ item.storageclass_name | default('pure-nfs-csp-managed-' ~ item.name) }}"
+  loop: "{{ _pure_csp_storage_tiers }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _pure_csp_existing_classes
+
+# Never take over a class this playbook did not create: a foreign class with
+# the same name would otherwise be silently re-labeled and repointed,
+# breaking whatever provisioner currently owns it.
+- name: Detect existing StorageClasses this playbook did not create
+  ansible.builtin.set_fact:
+    _pure_csp_foreign_classes: >-
+      {% set _foreign = [] -%}
+      {% for _result in (_pure_csp_existing_classes.results | default([])) -%}
+      {% for _existing in (_result.resources | default([])) -%}
+      {% set _labels = _existing.metadata.labels | default({}) -%}
+      {% if _labels.get('osac.openshift.io/tenant', '') != 'csp-managed' -%}
+      {% set _ = _foreign.append(_existing.metadata.name) -%}
+      {% endif -%}
+      {% endfor -%}
+      {% endfor -%}
+      {{ _foreign }}
+
+- name: Refuse to take over existing StorageClasses this playbook did not create
+  when: _pure_csp_foreign_classes | length > 0
+  ansible.builtin.fail:
+    msg: >-
+      StorageClass(es) {{ _pure_csp_foreign_classes | join(', ') }} already
+      exist without the csp-managed label. This playbook never reconciles a
+      StorageClass it did not create; have the owner remove or rename them
+      first.
+
+- name: Ensure one CSP-owned StorageClass per tier
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: storage.k8s.io/v1
+      kind: StorageClass
+      metadata:
+        name: "{{ item.storageclass_name | default('pure-nfs-csp-managed-' ~ item.name) }}"
+        labels:
+          osac.openshift.io/tenant: csp-managed
+          osac.openshift.io/storage-tier: "{{ item.name }}"
+      provisioner: "{{ pure_storage_csi_provisioner }}"
+      parameters: "{{ item.parameters | default({}) }}"
+      mountOptions: "{{ item.mount_options | default([pure_storage_nfs_version]) }}"
+  loop: "{{ _pure_csp_storage_tiers }}"
+  loop_control:
+    label: "{{ item.name }}"

@@ -152,6 +152,88 @@ def test_flashblade_admin_credential_is_bound_only_to_realm_provisioning(control
     assert bound == ["test-prefix-provision-pure-realms"]
 
 
+def test_pure_csp_admin_templates_are_wired_admin_only(controller_config):
+    """The two CSP-admin Pure playbooks ship as isolated admin-only templates."""
+    templates = controller_config.template("{{ controller_templates }}")
+    by_name = {item["name"]: item for item in templates}
+
+    install = by_name["test-prefix-install-pure-csi-driver"]
+    assert install["playbook"] == "osac-aap/playbook_osac_install_pure_csi_driver.yml"
+    assert install["inventory"] == "test-prefix-storage-operations"
+    assert install["instance_groups"] == ["test-prefix-storage-operations-ig"]
+    assert install["execution_environment"] == "test-prefix-ee"
+    assert install["allow_simultaneous"] is False
+    assert install["ask_variables_on_launch"] is True
+    assert install["prevent_instance_group_fallback"] is True
+    assert "credentials" not in install
+
+    classes = by_name["test-prefix-create-pure-csp-storageclasses"]
+    assert classes["playbook"] == "osac-aap/playbook_osac_create_pure_csp_storageclasses.yml"
+    assert classes["inventory"] == "test-prefix-storage-operations"
+    assert classes["instance_groups"] == ["test-prefix-storage-operations-ig"]
+    assert classes["execution_environment"] == "test-prefix-ee"
+    assert classes["allow_simultaneous"] is False
+    assert classes["ask_variables_on_launch"] is True
+    assert classes["prevent_instance_group_fallback"] is True
+    assert "credentials" not in classes
+
+    # Neither admin template is a workflow node; only org admins can reach them.
+    workflows = controller_config.template("{{ controller_workflows }}")
+    workflow_nodes = [
+        node["unified_job_template"]["name"]
+        for workflow in workflows
+        for node in workflow["workflow_nodes"]
+    ]
+    assert "test-prefix-install-pure-csi-driver" not in workflow_nodes
+    assert "test-prefix-create-pure-csp-storageclasses" not in workflow_nodes
+
+
+def test_pure_csp_admin_surveys_live_on_their_templates(controller_config):
+    """The surveys are inlined on the templates and mask token and kubeconfig."""
+    templates = controller_config.template("{{ controller_templates }}")
+    by_name = {item["name"]: item for item in templates}
+
+    install = by_name["test-prefix-install-pure-csi-driver"]
+    assert install["survey_enabled"] is True
+    questions = {q["variable"]: q for q in install["survey_spec"]["spec"]}
+    assert set(questions) == {
+        "pure_storage_flashblade_mgmt_endpoint",
+        "pure_storage_flashblade_nfs_endpoint",
+        "pure_storage_flashblade_api_token",
+        "pure_storage_realm",
+        "pure_storage_csi_target_namespace",
+        "remote_cluster_kubeconfig",
+    }
+    assert questions["pure_storage_flashblade_api_token"]["type"] == "password"
+    assert questions["pure_storage_flashblade_api_token"]["secret"] is True
+    assert questions["pure_storage_flashblade_api_token"]["required"] is True
+    assert questions["remote_cluster_kubeconfig"]["secret"] is True
+    assert questions["remote_cluster_kubeconfig"]["required"] is False
+    assert all(q["required"] for name, q in questions.items() if name != "remote_cluster_kubeconfig")
+
+    classes = by_name["test-prefix-create-pure-csp-storageclasses"]
+    assert classes["survey_enabled"] is True
+    questions = {q["variable"]: q for q in classes["survey_spec"]["spec"]}
+    assert set(questions) == {"pure_storage_csp_storage_tiers", "remote_cluster_kubeconfig"}
+    assert questions["pure_storage_csp_storage_tiers"]["required"] is True
+    assert questions["remote_cluster_kubeconfig"]["secret"] is True
+
+
+def test_survey_merge_leaves_the_post_install_contract_untouched(controller_config):
+    """The pre-existing post-install survey stays the only surveys-list entry."""
+    surveys = controller_config.template("{{ controller_job_template_surveys }}")
+    assert [item["name"] for item in surveys] == [
+        "test-prefix-create-hosted-cluster-post-install"
+    ]
+
+    # The vendored role reads survey fields from the template items, so the
+    # role must not merge the surveys list into controller_templates.
+    tasks = yaml.safe_load((CONFIG_AS_CODE / "roles/aap/tasks/main.yml").read_text())
+    assert not any(
+        "controller_job_template_surveys" in str(task) for task in tasks
+    ), "main.yml must not merge controller_job_template_surveys into controller_templates"
+
+
 @pytest.mark.parametrize(
     ("url", "accepted"),
     [

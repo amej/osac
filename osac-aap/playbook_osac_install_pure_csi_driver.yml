@@ -1,0 +1,82 @@
+---
+# CSP-admin installation of the Portworx PX-CSI driver for Pure FlashBlade
+# NFS on the selected VMaaS target cluster — the OpenShift cluster where
+# tenant VMs run and where VM-disk StorageClasses live. This is never a
+# CaaS/ClusterOrder guest cluster: guest-cluster storage is a separate path
+# and does not run the provider-native install.
+#
+# Run explicitly by a CSP administrator; OSAC tenant onboarding never
+# triggers this playbook. See the pure_storage role README.md for
+# prerequisites (node NFS client, FlashBlade reachability, catalog
+# verification) — this playbook does not auto-remediate them.
+#
+# Required extra vars:
+#   pure_storage_flashblade_mgmt_endpoint — FlashBlade management API endpoint
+#   pure_storage_flashblade_nfs_endpoint  — FlashBlade NFS data endpoint
+#   pure_storage_flashblade_api_token     — Realm-scoped API token (never logged)
+#   pure_storage_realm                    — FlashBlade Realm for the filesystems
+#   pure_storage_csi_target_namespace     — namespace for StorageCluster + px-pure-secret
+ #   remote_cluster_kubeconfig (or pure_storage_csi_kubeconfig) — target cluster
+ #
+# Optional:
+#   pure_storage_csi_kubeconfig_insecure — skip TLS verification for the
+#     target kubeconfig when its API certificate does not match its CA (default false)
+#
+# The target kubeconfig may be passed three ways, in this precedence:
+#   1. remote_cluster_kubeconfig / pure_storage_csi_kubeconfig as a file path
+#      (local runs with -e);
+#   2. remote_cluster_kubeconfig as kubeconfig file content (the AAP
+#      install-pure-csi-driver survey passes content, not a path);
+#   3. the storage-operations worker's mounted OSAC_REMOTE_CLUSTER_KUBECONFIG
+#      (REMOTE_CLUSTER_KUBECONFIG_SECRET_NAME), when the survey field is empty.
+- name: Install the Pure CSI driver (Portworx PX-CSI) on the selected VMaaS target cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    pure_storage_csi_kubeconfig: >-
+      {{ remote_cluster_kubeconfig | default('') }}
+
+  module_defaults:
+    kubernetes.core.k8s:
+      kubeconfig: "{{ pure_storage_csi_kubeconfig }}"
+      validate_certs: "{{ false if (pure_storage_csi_kubeconfig_insecure | default(false) | bool) else omit }}"
+    kubernetes.core.k8s_info:
+      kubeconfig: "{{ pure_storage_csi_kubeconfig }}"
+      validate_certs: "{{ false if (pure_storage_csi_kubeconfig_insecure | default(false) | bool) else omit }}"
+
+  pre_tasks:
+    - name: Resolve the target kubeconfig from content, path or worker mount
+      # A survey or job var delivers kubeconfig *content* (it starts with
+      # "apiVersion:" or contains newlines); -e runs deliver a *path*. Write
+      # content to a temp file so the kubernetes.core modules always receive
+      # a path. Fall back to the storage-operations worker's mounted
+      # OSAC_REMOTE_CLUSTER_KUBECONFIG when neither is supplied.
+      ansible.builtin.set_fact:
+        pure_storage_csi_kubeconfig: >-
+          {{ remote_cluster_kubeconfig | osac.service.to_temp_file(suffix='.kubeconfig')
+             if (remote_cluster_kubeconfig | default('') is search('\n')
+                   or remote_cluster_kubeconfig | default('') is match('^apiVersion:'))
+             else (remote_cluster_kubeconfig | default('')
+                   if remote_cluster_kubeconfig | default('') | length > 0
+                   else lookup('ansible.builtin.env', 'OSAC_REMOTE_CLUSTER_KUBECONFIG')) }}
+      no_log: true
+
+    - name: Require an explicit target cluster kubeconfig
+      ansible.builtin.assert:
+        that:
+          - pure_storage_csi_kubeconfig | string | trim | length > 0
+        fail_msg: >-
+          Set remote_cluster_kubeconfig (or pure_storage_csi_kubeconfig) to the
+          selected VMaaS target cluster's kubeconfig — the OpenShift cluster
+          where tenant VMs run, never a CaaS/ClusterOrder guest cluster — or
+          configure REMOTE_CLUSTER_KUBECONFIG_SECRET_NAME so the
+          storage-operations worker mounts it. This playbook never targets
+          the AAP controller's default context implicitly.
+
+  tasks:
+    - name: Run the CSP-admin PX-CSI install tasks
+      ansible.builtin.include_role:
+        name: osac.templates.pure_storage
+        tasks_from: install.yml
