@@ -25,8 +25,8 @@
 # Required inputs (validated first):
 #   pure_storage_csp_storage_tiers — non-empty list of tiers; each item needs
 #     'name'. Optional per item: 'storageclass_name' (default
-#     pure-nfs-csp-managed-<name>), 'parameters' (extra StorageClass
-#     parameters), 'mount_options'.
+#     pure-nfs-csp-managed-<name>), 'mount_options'. Tier 'parameters' are
+#     rejected: see the task below.
 #
 # Tier names must match the StorageTier names registered in OSAC: osac.tier
 # is the key fulfillment resolves the volume against.
@@ -69,6 +69,34 @@
       {%- set _ = names.append(tier.storageclass_name | default('pure-nfs-csp-managed-' ~ tier.name)) -%}
       {%- endfor -%}
       {{ names }}
+
+# The meta-driver consumes only osac.tier and tenant from the class; the
+# vendor CreateVolume parameters are built hub-side by the
+# PureVendorProvisioner from the resolved backend and tier (see the
+# onboarding guide's Backend parameters section). Arbitrary class
+# parameters would be inert controls on this path — they never reach the
+# vendor driver — so supplying them is rejected rather than silently
+# ignored, and the reserved keys can never disagree with provisioning.
+- name: Reject tier parameters on meta-driver classes
+  ansible.builtin.assert:
+    that:
+      - _pure_csp_parameter_tiers | length == 0
+    fail_msg: >-
+      Tier 'parameters' are not supported on the meta-driver classes:
+      osac.tier and tenant are the only parameters the driver consumes, and
+      vendor parameters are built by the hub-side provisioner from the
+      resolved backend and tier. Offending tiers:
+      {{ _pure_csp_parameter_tiers | join(', ') }}.
+  vars:
+    _pure_csp_parameter_tiers: >-
+      {% set _bad = [] -%}
+      {% for tier in _pure_csp_storage_tiers -%}
+      {% set _params = tier.parameters | default({}) -%}
+      {% if _params and _params | length > 0 -%}
+      {% set _ = _bad.append(tier.name) -%}
+      {% endif -%}
+      {% endfor -%}
+      {{ _bad }}
 
 # The driver gate checks the meta-driver's CSIDriver: without it the
 # classes would bind PVCs to a provisioner that cannot serve them, and
@@ -126,9 +154,9 @@
       first.
 
 # osac.tier and tenant are the meta-driver contract (fulfillment resolves
-# and scopes the volume by them); extra parameters from the tier entry are
-# passed through unchanged for vendor-specific needs. WaitForFirstConsumer
-# and Delete follow the platform's own csi_driver_install class conventions.
+# and scopes the volume by them); no other parameters are written, per the
+# rejection above. WaitForFirstConsumer and Delete follow the platform's
+# own csi_driver_install class conventions.
 - name: Ensure one CSP-owned StorageClass per tier
   kubernetes.core.k8s:
     state: present
@@ -141,8 +169,7 @@
           osac.openshift.io/tenant: csp-managed
           osac.openshift.io/storage-tier: "{{ item.name }}"
       provisioner: "{{ pure_storage_osac_csi_driver_name }}"
-      parameters: "{{ {'osac.tier': item.name, 'tenant': 'csp-managed'}
-                     | combine(item.parameters | default({})) }}"
+      parameters: "{{ {'osac.tier': item.name, 'tenant': 'csp-managed'} }}"
       mountOptions: "{{ item.mount_options | default([pure_storage_nfs_version]) }}"
       reclaimPolicy: Delete
       volumeBindingMode: WaitForFirstConsumer

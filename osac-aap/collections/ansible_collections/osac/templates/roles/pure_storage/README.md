@@ -176,8 +176,13 @@ kubectl logs deploy/csi-driver-controller -n <target-namespace> | grep -i fulfil
 
 Requires the CSIDriver to be registered (run the install playbook first).
 Input: `pure_storage_csp_storage_tiers`, a non-empty list of tiers, each
-with a `name`; optional per tier: `storageclass_name`, `parameters`,
-`mount_options` (defaults to `[pure_storage_nfs_version]`, `nfsvers=4.1`).
+with a `name`; optional per tier: `storageclass_name`, `mount_options`
+(defaults to `[pure_storage_nfs_version]`, `nfsvers=4.1`). Tier
+`parameters` are **rejected**: the meta-driver consumes only `osac.tier`
+and `tenant` from the class, and the vendor `CreateVolume` parameters are
+built hub-side by the PureVendorProvisioner from the resolved backend and
+tier — arbitrary class parameters would be inert controls that never
+reach the vendor driver.
 
 Classes are named `pure-nfs-csp-managed-<tier>`, labeled
 `osac.openshift.io/tenant: csp-managed` and
@@ -210,6 +215,23 @@ the VMaaS tenant dispatch to the `osac_csi_storage` role (the CaaS
 dispatch path) or extending it — that rerouting is the working-group
 decision this branch exists to inform, and it is intentionally out of
 scope here.
+
+## Related tracking
+
+- **OSAC-8981** — the Pure FlashBlade NFS VM-disk lifecycle through OSAC
+  CSI for an OSAC-managed tier (deployed validation included). This is
+  this branch's productionization path: it carries the per-tenant
+  identity, hub controller and credential wiring the CSP-shared surface
+  here deliberately does not provide.
+- **OSAC-8964** — tier-based driver selection on VMaaS: skip the native
+  install only for tiers explicitly routed through OSAC CSI. The
+  dispatch-side companion to this branch; it explicitly leaves
+  CSP-managed tiers and classes unaffected.
+- **OSAC-9168** — real-FlashBlade end-to-end testing (CaaS OSAC-CSI
+  validation P1, VMaaS Pure workflow regression P2). Neither branch may
+  be called validated before it passes.
+- **OSAC-4845** — the tree-wide real-vendor CSI component-integration
+  gap; the reason both branches ship as "deployment unverified".
 
 ## AAP job templates
 

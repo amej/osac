@@ -45,6 +45,7 @@ _SPECS = {
         "release_state": {"type": "str"},
         "release_values": {"type": "dict"},
         "reuse_values": {"type": "bool", "default": False},
+        "reset_values": {"type": "bool", "default": True},
         "kubeconfig": {"type": "str"},
     },
     "helm_info": {
@@ -356,7 +357,11 @@ def test_install_playbook_happy_path(tmp_path: Path) -> None:
     assert helm["release_namespace"] == "portworx"
     assert helm["chart_ref"] == "oci://ghcr.io/osac-project/charts/csi-driver"
     assert helm["chart_version"] == "1.2.3"
+    # reset_values must be explicitly false: the module default (true) would
+    # silently discard reuse_values, mirroring the main csi_driver_install
+    # role's helm call.
     assert helm["reuse_values"] is True
+    assert helm["reset_values"] is False
     values = helm["release_values"]
     assert values["driverName"] == "csi.osac.openshift.io"
     assert values["namespace"] == "portworx"
@@ -436,6 +441,60 @@ def test_install_playbook_merges_prior_vendor_sockets(tmp_path: Path) -> None:
     assert helm["release_values"]["node"]["vendorSockets"] == (
         "pure=/var/lib/kubelet/plugins/csi.pure.purestorage.com/csi.sock,"
         "vast=/var/lib/kubelet/plugins/csi.vast.vastdata.com/csi.sock"
+    )
+
+
+def test_install_playbook_merges_prior_controller_routes(tmp_path: Path) -> None:
+    """A release already serving other vendors keeps their controller routes."""
+    release_key = json.dumps(("HelmRelease", "csi-driver", "portworx"))
+    seed = {
+        **HUB_SEED,
+        release_key: {
+            "values": {
+                "controller": {
+                    "vendorControllers": (
+                        "netapp=trident-csi-controller.osac-csi-backends.svc:50051,"
+                        "vast=vast-csi-controller.osac-csi-backends.svc:50051"
+                    )
+                }
+            }
+        },
+    }
+    result, calls = run_playbook(
+        tmp_path, "playbook_osac_install_pure_csi_driver.yml", INSTALL_VARS, state_seed=seed
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    helm = next(call for call in calls if call["module"] == "helm")
+    # This install's routes win per provider; other providers' deployed
+    # routes are preserved verbatim.
+    assert helm["release_values"]["controller"]["vendorControllers"] == (
+        "lvms=none,"
+        "netapp=trident-csi-controller.osac-csi-backends.svc:50051,"
+        "pure=none,"
+        "vast=vast-csi-controller.osac-csi-backends.svc:50051"
+    )
+
+
+def test_install_playbook_overrides_prior_pure_route(tmp_path: Path) -> None:
+    """A stale deployed pure route is replaced by this install's route."""
+    release_key = json.dumps(("HelmRelease", "csi-driver", "portworx"))
+    seed = {
+        **HUB_SEED,
+        release_key: {
+            "values": {
+                "controller": {
+                    "vendorControllers": "pure=stale-controller.osac-csi-backends.svc:50051"
+                }
+            }
+        },
+    }
+    result, calls = run_playbook(
+        tmp_path, "playbook_osac_install_pure_csi_driver.yml", INSTALL_VARS, state_seed=seed
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    helm = next(call for call in calls if call["module"] == "helm")
+    assert helm["release_values"]["controller"]["vendorControllers"] == (
+        "lvms=none,pure=none"
     )
 
 
@@ -551,7 +610,7 @@ def test_storageclasses_playbook_parses_json_tier_string(tmp_path: Path) -> None
     vars = {
         **STORAGECLASS_VARS,
         "pure_storage_csp_storage_tiers": json.dumps(
-            [{"name": "gold", "parameters": {"pure_nfs_policy": "tenant-gold"}}]
+            [{"name": "gold", "mount_options": ["nfsvers=4.1", "tcp"]}]
         ),
     }
     result, calls = run_playbook(
@@ -563,11 +622,28 @@ def test_storageclasses_playbook_parses_json_tier_string(tmp_path: Path) -> None
     assert result.returncode == 0, result.stdout + result.stderr
     [sc] = applied_definitions(calls)
     assert sc["metadata"]["name"] == "pure-nfs-csp-managed-gold"
-    assert sc["parameters"] == {
-        "osac.tier": "gold",
-        "tenant": "csp-managed",
-        "pure_nfs_policy": "tenant-gold",
+    assert sc["parameters"] == {"osac.tier": "gold", "tenant": "csp-managed"}
+    assert sc["mountOptions"] == ["nfsvers=4.1", "tcp"]
+
+
+def test_storageclasses_playbook_rejects_tier_parameters(tmp_path: Path) -> None:
+    """Arbitrary class parameters are inert on the meta-driver path."""
+    vars = {
+        **STORAGECLASS_VARS,
+        "pure_storage_csp_storage_tiers": [
+            {"name": "gold", "parameters": {"pure_nfs_policy": "tenant-gold"}},
+        ],
     }
+    result, calls = run_playbook(
+        tmp_path,
+        "playbook_osac_create_pure_csp_storageclasses.yml",
+        vars,
+        state_seed=seeded_storageclasses([]),
+    )
+    assert result.returncode != 0
+    assert "not supported on the meta-driver classes" in result.stdout
+    assert "gold" in result.stdout
+    assert applied_definitions(calls) == []
 
 
 def test_storageclasses_playbook_rejects_duplicate_effective_names(tmp_path: Path) -> None:

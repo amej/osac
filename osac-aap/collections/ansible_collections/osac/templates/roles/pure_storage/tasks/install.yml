@@ -305,11 +305,14 @@
                    'clusterName': ''}} }}
   no_log: true
 
-# node.vendorSockets is a flat comma-joined scalar, so Helm replaces it
-# wholesale on upgrade. Read the deployed release back and merge this
-# install's socket into it — the same convergence the operator-driven
-# csi_driver_install role performs — so a cluster that also serves other
-# vendors through the meta-driver keeps their sockets.
+# node.vendorSockets and controller.vendorControllers are flat comma-joined
+# scalars, so Helm replaces them wholesale on upgrade. Read the deployed
+# release back and merge this install's entries into it — the same
+# convergence the operator-driven csi_driver_install role performs — so a
+# cluster that also serves other vendors through the meta-driver keeps
+# their sockets and controller routes. An unreadable release is treated as
+# absent, the same tradeoff the main role's lock-free convergence pre-check
+# makes (it errs toward running the install block).
 - name: Read the currently installed csi-driver release
   kubernetes.core.helm_info:
     name: "{{ pure_storage_csi_release_name }}"
@@ -323,7 +326,9 @@
       {% set _map = {} -%}
       {% for _pair in _pure_csi_prior_node_sockets_raw.split(',') if _pair | trim | length > 0 -%}
       {% set _kv = _pair.split('=', 1) -%}
+      {% if _kv | length == 2 -%}
       {% set _ = _map.update({_kv[0]: _kv[1]}) -%}
+      {% endif -%}
       {% endfor -%}
       {{ _map }}
   vars:
@@ -332,6 +337,30 @@
     _pure_csi_prior_node_sockets_raw: >-
       {{ ((_pure_csi_helm_release.status['values']['node'] | default({}, true)).vendorSockets
           | default('', true) | trim)
+         if (_pure_csi_helm_release.status is defined
+             and _pure_csi_helm_release.status is mapping
+             and _pure_csi_helm_release.status['values'] is defined)
+         else '' }}
+
+- name: Parse the previously-deployed controller routes (empty map if unset)
+  # vendorSockets is the legacy key older releases stored the routes under;
+  # the main csi_driver_install role reads both the same way.
+  ansible.builtin.set_fact:
+    _pure_csi_prior_controller_routes: >-
+      {% set _map = {} -%}
+      {% for _pair in _pure_csi_prior_controller_routes_raw.split(',') if _pair | trim | length > 0 -%}
+      {% set _kv = _pair.split('=', 1) -%}
+      {% if _kv | length == 2 -%}
+      {% set _ = _map.update({_kv[0]: _kv[1]}) -%}
+      {% endif -%}
+      {% endfor -%}
+      {{ _map }}
+  vars:
+    _pure_csi_prior_controller_routes_raw: >-
+      {{ (((_pure_csi_helm_release.status['values']['controller'] | default({}, true)).vendorControllers
+           | default('', true))
+          or ((_pure_csi_helm_release.status['values']['controller'] | default({}, true)).vendorSockets
+              | default('', true))) | trim
          if (_pure_csi_helm_release.status is defined
              and _pure_csi_helm_release.status is mapping
              and _pure_csi_helm_release.status['values'] is defined)
@@ -352,6 +381,30 @@
       {{ _pairs | join(',') }}
   no_log: true
 
+- name: Merge this install's routes into the deployed controller routes
+  # This install's routes win per provider (pure routes none); other
+  # providers' deployed routes are preserved verbatim.
+  ansible.builtin.set_fact:
+    _pure_csi_helm_values: >-
+      {{ _pure_csi_helm_values
+         | combine({'controller': {'vendorControllers': _pure_csi_merged_controller_routes}}, recursive=True) }}
+  vars:
+    _pure_csi_merged_controller_routes: >-
+      {% set _ours = {} -%}
+      {% for _pair in (pure_storage_csi_vendor_controllers | trim).split(',') if _pair | trim | length > 0 -%}
+      {% set _kv = _pair.split('=', 1) -%}
+      {% if _kv | length == 2 -%}
+      {% set _ = _ours.update({_kv[0]: _kv[1]}) -%}
+      {% endif -%}
+      {% endfor -%}
+      {% set _map = _pure_csi_prior_controller_routes | combine(_ours) -%}
+      {% set _pairs = [] -%}
+      {% for _provider in _map | sort -%}
+      {% set _ = _pairs.append(_provider ~ '=' ~ _map[_provider]) -%}
+      {% endfor -%}
+      {{ _pairs | join(',') }}
+  no_log: true
+
 - name: Install or upgrade the OSAC CSI driver release
   kubernetes.core.helm:
     name: "{{ pure_storage_csi_release_name }}"
@@ -362,8 +415,13 @@
     release_values: "{{ _pure_csi_helm_values }}"
     # The release is cluster-wide and shared with the operator-driven
     # dispatch on single-cluster deployments; reuse_values keeps nested
-    # vendor maps other dispatches enabled.
+    # vendor maps other dispatches enabled. reset_values must be explicitly
+    # false: the module's own default (true) takes precedence over
+    # reuse_values and would silently discard it, per the module's own
+    # documentation ("If reset_values is set to True, [reuse_values] is
+    # ignored").
     reuse_values: true
+    reset_values: false
   no_log: true
 
 - name: Wait for the OSAC CSIDriver to be registered

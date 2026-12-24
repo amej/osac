@@ -10,8 +10,9 @@
 #
 # Required extra vars:
 #   pure_storage_csp_storage_tiers — non-empty list of tiers, each with a
-#     'name'; optional per tier: 'storageclass_name', 'parameters',
-#     'mount_options'
+#     'name'; optional per tier: 'storageclass_name', 'mount_options'
+#     (tier 'parameters' are rejected — the meta-driver consumes only
+#     osac.tier and tenant)
 #   remote_cluster_kubeconfig (or pure_storage_csi_kubeconfig) — target cluster
 #
 # Optional:
