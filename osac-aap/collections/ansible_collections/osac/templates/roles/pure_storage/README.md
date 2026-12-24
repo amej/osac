@@ -102,6 +102,22 @@ oc get packagemanifest portworx-operator \
   -o jsonpath='{.status.catalogSource}{" "}{.status.defaultChannel}{"\n"}'
 ```
 
+## Deployment topologies
+
+Both single-cluster VMaaS (hub-local) and two-cluster VMaaS are supported:
+the install always targets the cluster where tenant VM disk PVCs are
+created — never a CaaS/ClusterOrder guest cluster. The native PX-CSI
+driver talks to the FlashBlade directly and never to Fulfillment, so the
+topology only changes FlashBlade reachability from the target cluster;
+no cross-cluster network path to the hub is needed for the install
+itself. On single-cluster deployments the gated OSAC-9188 meta-driver
+install may coexist with the native driver — they register different
+CSIDrivers (`csi.osac.openshift.io` vs `pxd.portworx.com`) and serve
+different StorageClasses. That structural coexistence is separate from
+the tenancy question: one native instance with the cluster-wide
+`px-pure-secret` serves the CSP-shared model only (see the support-status
+caveat above).
+
 ## Prerequisites (documented, never auto-remediated)
 
 The install does not install packages or mutate nodes. Before running it:
