@@ -101,12 +101,13 @@ successful token acquisition with no `PERMISSION_DENIED`.
 
 **What a successful install does not prove.** It does not prove that a
 Pure-backed VM disk provisions through OSAC CSI. Volume provisioning
-additionally requires the hub-side `PureVendorProvisioner` with a
-per-tenant Pure controller and a registered StorageBackend/StorageTier —
-none of which this install touches — and no real-backend lifecycle
-coverage exists in-tree (OSAC-4845); the CSP-managed tenant question
-above is unresolved. The full VM-disk lifecycle through OSAC CSI is
-tracked by OSAC-8981, with real-FlashBlade testing under OSAC-9168.
+additionally requires the hub-side `PureVendorProvisioner` (enabled via
+`operator.vendorControllers` — see Prerequisites) with a per-tenant Pure
+controller and a registered StorageBackend/StorageTier — none of which
+this install touches — and no real-backend lifecycle coverage exists
+in-tree (OSAC-4845); the CSP-managed tenant question above is
+unresolved. The full VM-disk lifecycle through OSAC CSI is tracked by
+OSAC-8981, with real-FlashBlade testing under OSAC-9168.
 
 ## Playbooks
 
@@ -157,7 +158,19 @@ vendor plugin image pinned verbatim.
 - A running fulfillment-service and its OIDC issuer.
 - `fulfillment-controller-credentials` in the platform namespace
   (osac-infra's create-controller-credentials hook).
-- The osac-operator with the registered `PureVendorProvisioner`.
+- The osac-operator with the `PureVendorProvisioner` **enabled**. The
+  operator constructs the provisioner only when
+  `operator.vendorControllers` (installer values, rendered to the
+  operator's `OSAC_VENDOR_CONTROLLERS` env) contains a `pure` key; for
+  pure the value is an enablement marker — `pure: none` suffices, the
+  actual endpoints are read from each tenant's hub Secret at provision
+  time. **The installer default is `vendorControllers: {}`**, which
+  leaves volume provisioning disabled entirely: a stock hub logs
+  "no vendor controllers configured; volume provisioning disabled" and
+  has no PureVendorProvisioner at runtime, so a `provider: pure` Volume
+  dead-ends with `ProviderNotImplemented` before it ever reaches
+  `readTenantConfig`. This chart-default-vs-installer drift is a
+  documented limitation of the CSI provider onboarding guide (PR #3359).
 - Per-tenant Pure controllers (`pure-csi-<hash>`, created by this role's
   tenant-dispatch `setup.yaml`).
 - A registered StorageBackend (`provider: pure`) and StorageTiers whose

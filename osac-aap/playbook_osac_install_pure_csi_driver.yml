@@ -33,10 +33,19 @@
 #     gRPC endpoint; the credentials Secret and CA bundle are copied from
 #     the hub platform namespace into the driver namespace on the target.
 #
-# Hub-side prerequisites this playbook does NOT install: a reachable
-# fulfillment-service, the osac-operator with the PureVendorProvisioner,
-# the per-tenant Pure controllers (pure_storage setup.yaml), and the
-# fulfillment-controller-credentials Secret in the platform namespace.
+# Hub-side prerequisites this playbook does NOT install:
+#   - a reachable fulfillment-service and its OIDC issuer;
+#   - the osac-operator with the PureVendorProvisioner ENABLED: the
+#     operator constructs the provisioner only when
+#     operator.vendorControllers (rendered to the OSAC_VENDOR_CONTROLLERS
+#     env) contains a "pure" key. The installer default is an empty map,
+#     which logs "no vendor controllers configured; volume provisioning
+#     disabled" — a stock hub has no PureVendorProvisioner at runtime.
+#     pure: none is sufficient: the value is an enablement marker and the
+#     actual endpoints come from each tenant's hub Secret;
+#   - the per-tenant Pure controllers (pure_storage setup.yaml);
+#   - the fulfillment-controller-credentials Secret in the platform
+#     namespace.
 #
 # Run explicitly by a CSP administrator; OSAC tenant onboarding never
 # triggers this playbook. See the pure_storage role README.md for
