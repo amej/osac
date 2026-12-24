@@ -296,18 +296,17 @@ def test_install_playbook_happy_path(tmp_path: Path) -> None:
         call["kubeconfig"] in ("/fixture/workload.kubeconfig", None) for call in calls
     )
 
-    # Hub-side reads never inherit the target kubeconfig.
+    # Hub-side reads never inherit the target kubeconfig (the target-side
+    # CA-bundle availability check does use it, hence the filter).
     hub_reads = [
         call
         for call in calls
-        if call["module"] == "k8s_info"
-        and call.get("name") in ("fulfillment-controller-credentials", "ca-bundle")
+        if call["module"] == "k8s_info" and call["kubeconfig"] is None
     ]
     assert {call["name"] for call in hub_reads} == {
         "fulfillment-controller-credentials",
         "ca-bundle",
     }
-    assert all(call["kubeconfig"] is None for call in hub_reads)
 
     definitions = applied_definitions(calls)
     namespaces = sorted(d["metadata"]["name"] for d in definitions if d.get("kind") == "Namespace")
@@ -504,9 +503,42 @@ def test_install_playbook_without_ca_bundle_skips_tls_values(tmp_path: Path) -> 
         tmp_path, "playbook_osac_install_pure_csi_driver.yml", INSTALL_VARS, state_seed=seed
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "was not found on the hub" in result.stdout
+    assert "found neither in the driver namespace" in result.stdout
     helm = next(call for call in calls if call["module"] == "helm")
     assert "tls" not in helm["release_values"]["controller"]["fulfillment"]
+
+
+def test_install_playbook_reuses_propagated_ca_bundle(tmp_path: Path) -> None:
+    """Single-cluster: trust-manager's bundle in the driver namespace is reused."""
+    target_ca_key = json.dumps(("ConfigMap", "ca-bundle", "portworx"))
+    seed = {
+        HUB_CREDENTIALS_KEY: HUB_SEED[HUB_CREDENTIALS_KEY],
+        target_ca_key: {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": "ca-bundle", "namespace": "portworx"},
+            "data": {"bundle.pem": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg=="},
+        },
+    }
+    result, calls = run_playbook(
+        tmp_path, "playbook_osac_install_pure_csi_driver.yml", INSTALL_VARS, state_seed=seed
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # The platform-managed ConfigMap is never re-applied and the hub-side
+    # CA-bundle read is skipped entirely.
+    assert not any(d.get("kind") == "ConfigMap" for d in applied_definitions(calls))
+    assert not any(
+        call["module"] == "k8s_info"
+        and call.get("name") == "ca-bundle"
+        and call["kubeconfig"] is None
+        for call in calls
+    )
+    # The pre-existing bundle still enables TLS verification.
+    helm = next(call for call in calls if call["module"] == "helm")
+    assert helm["release_values"]["controller"]["fulfillment"]["tls"] == {
+        "useCABundle": True,
+        "caBundle": {"configMap": "ca-bundle", "key": "bundle.pem"},
+    }
 
 
 def test_install_playbook_fails_when_hub_credentials_missing(tmp_path: Path) -> None:
@@ -699,6 +731,5 @@ def test_install_playbook_falls_back_to_worker_mounted_kubeconfig(tmp_path: Path
     assert all(
         call["kubeconfig"] is None
         for call in calls
-        if call["module"] == "k8s_info"
-        and call.get("name") in ("fulfillment-controller-credentials", "ca-bundle")
+        if call["module"] == "k8s_info" and call["kubeconfig"] is None
     )

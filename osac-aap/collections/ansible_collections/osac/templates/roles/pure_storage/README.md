@@ -66,6 +66,48 @@ the only registered CSIDriver is `csi.osac.openshift.io`.
   stub. A VMaaS volume has never been proven end to end through the
   meta-driver in-tree.
 
+## Deployment topologies and the first installer test
+
+The install always targets the cluster where tenant VM disk PVCs are
+created — never a CaaS/ClusterOrder guest cluster. Two VMaaS topologies
+are supported:
+
+**Single-cluster VMaaS (hub-local).** The hub control plane and the VMaaS
+target are the same cluster. This is the recommended topology for the
+**first OSAC CSI installer test**: no cross-cluster network path is
+needed — the driver controller reaches Fulfillment through the in-cluster
+service endpoint (`pure_storage_csi_fulfillment_endpoint`, e.g.
+`fulfillment-api.osac.svc:8000`), and trust-manager has already
+propagated the `ca-bundle` ConfigMap into the driver namespace, which the
+install detects and reuses instead of copying. Use `osac-csi` as the
+target namespace so the release matches the operator-driven dispatch.
+
+**Two-cluster VMaaS.** The VMaaS target is a separate OpenShift cluster.
+The install reads the fulfillment credentials Secret and CA bundle on the
+hub (the AAP controller's ambient context) and copies both into the
+driver namespace on the target. The target cluster additionally needs a
+network path to the Fulfillment gRPC endpoint (an externally reachable
+Route/VIP, passed via the survey) and must trust the issuer CA — the
+copied CA bundle provides that.
+
+**Pass criteria for the installer test** (either topology; run it
+hub-local first): the csi-driver release is deployed, the
+`csi.osac.openshift.io` CSIDriver is registered, the pure node plugin
+DaemonSet and the controller Deployment are available, and the controller
+authenticates to the **real** Fulfillment service — `allowStub: false`
+with the OAuth client_credentials grant against the copied
+`fulfillment-controller-credentials` — visible in the controller logs as
+successful token acquisition with no `PERMISSION_DENIED`.
+
+**What a successful install does not prove.** It does not prove that a
+Pure-backed VM disk provisions through OSAC CSI. Volume provisioning
+additionally requires the hub-side `PureVendorProvisioner` with a
+per-tenant Pure controller and a registered StorageBackend/StorageTier —
+none of which this install touches — and no real-backend lifecycle
+coverage exists in-tree (OSAC-4845); the CSP-managed tenant question
+above is unresolved. The full VM-disk lifecycle through OSAC CSI is
+tracked by OSAC-8981, with real-FlashBlade testing under OSAC-9168.
+
 ## Playbooks
 
 | Playbook | Runs | Creates |

@@ -208,11 +208,24 @@
       pure_storage_csi_fulfillment_credentials_namespace if the platform
       namespace is not the default.
 
-# On the hub, trust-manager propagates the ca-bundle ConfigMap into every
-# namespace; a separate target cluster does not run trust-manager, so the
-# bundle is copied next to the credentials Secret. Without it the controller
-# verifies fulfillment TLS against the system roots only.
+# The CA bundle for fulfillment TLS comes from trust-manager. On
+# single-cluster VMaaS (hub-local target) trust-manager has already
+# propagated the ca-bundle ConfigMap into the driver namespace — the
+# install detects it and skips the copy rather than mutating a
+# platform-managed object. A separate two-cluster target does not run
+# trust-manager, so the bundle is copied from the hub platform namespace
+# next to the credentials Secret. Without a bundle in the driver namespace
+# the controller verifies fulfillment TLS against the system roots only.
+- name: Check for an existing CA bundle in the driver namespace
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: ConfigMap
+    name: "{{ pure_storage_csi_fulfillment_ca_bundle_config_map }}"
+    namespace: "{{ pure_storage_csi_target_namespace }}"
+  register: _pure_csi_target_ca_bundle
+
 - name: Read the trust-manager CA bundle ConfigMap on the hub
+  when: _pure_csi_target_ca_bundle.resources | length == 0
   kubernetes.core.k8s_info:
     api_version: v1
     kind: ConfigMap
@@ -240,7 +253,9 @@
   no_log: true
 
 - name: Copy the CA bundle ConfigMap to the target cluster
-  when: _pure_csi_hub_ca_bundle.resources | length > 0
+  when: >-
+    _pure_csi_target_ca_bundle.resources | length == 0
+    and _pure_csi_hub_ca_bundle.resources | default([]) | length > 0
   kubernetes.core.k8s:
     state: present
     definition:
@@ -253,16 +268,25 @@
           app.kubernetes.io/managed-by: osac-aap
       data: "{{ _pure_csi_hub_ca_bundle.resources[0].data }}"
 
-- name: Warn when the hub has no CA bundle ConfigMap
-  when: _pure_csi_hub_ca_bundle.resources | length == 0
+- name: Set the CA bundle availability fact
+  # Single-cluster: trust-manager already propagated the bundle into the
+  # driver namespace, so the copy above was skipped but the bundle is still
+  # available to the controller. Two-cluster: it was copied from the hub.
+  ansible.builtin.set_fact:
+    _pure_csi_ca_bundle_available: >-
+      {{ (_pure_csi_target_ca_bundle.resources | length > 0)
+         or (_pure_csi_hub_ca_bundle.resources | default([]) | length > 0) }}
+
+- name: Warn when no CA bundle is available to the driver
+  when: not (_pure_csi_ca_bundle_available | bool)
   ansible.builtin.debug:
     msg: >-
-      ConfigMap {{
-      pure_storage_csi_fulfillment_credentials_namespace }}/{{
-      pure_storage_csi_fulfillment_ca_bundle_config_map }} was not found on
-      the hub; the driver verifies fulfillment TLS against the system root
-      CAs only. Copy the issuer CA bundle manually if fulfillment serves a
-      certificate the target does not already trust.
+      ConfigMap {{ pure_storage_csi_fulfillment_ca_bundle_config_map }} was
+      found neither in the driver namespace on the target cluster nor in
+      {{ pure_storage_csi_fulfillment_credentials_namespace }} on the hub;
+      the driver verifies fulfillment TLS against the system root CAs only.
+      Copy the issuer CA bundle manually if fulfillment serves a certificate
+      the target does not already trust.
 
 # ── csi-driver Helm values ──
 # vendorControllers advertises only providers with a registered provisioner:
@@ -291,7 +315,7 @@
          | combine({'tls': {'useCABundle': true,
                             'caBundle': {'configMap': pure_storage_csi_fulfillment_ca_bundle_config_map,
                                          'key': pure_storage_csi_fulfillment_ca_bundle_key}}}
-                   if _pure_csi_hub_ca_bundle.resources | length > 0 else {}) }}
+                   if _pure_csi_ca_bundle_available | bool else {}) }}
     _pure_csi_vendor_sockets: >-
       {{ 'pure=' ~ pure_storage_csi_node_socket_path ~ '/csi.sock' }}
     _pure_csi_vendor_values: >-

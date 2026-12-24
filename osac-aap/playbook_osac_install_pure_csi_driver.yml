@@ -22,6 +22,17 @@
 # instead of the operator. Every deviation is documented inline in the
 # pure_storage role tasks and README.
 #
+# Both VMaaS topologies are supported, always targeting the cluster where
+# tenant VM disk PVCs are created — never a CaaS/ClusterOrder guest
+# cluster:
+#   - single-cluster VMaaS (hub-local): the driver controller reaches
+#     fulfillment through the in-cluster service endpoint, and trust-manager
+#     has already propagated the CA bundle into the driver namespace (the
+#     install detects and reuses it);
+#   - two-cluster VMaaS: the target needs a network path to the fulfillment
+#     gRPC endpoint; the credentials Secret and CA bundle are copied from
+#     the hub platform namespace into the driver namespace on the target.
+#
 # Hub-side prerequisites this playbook does NOT install: a reachable
 # fulfillment-service, the osac-operator with the PureVendorProvisioner,
 # the per-tenant Pure controllers (pure_storage setup.yaml), and the
