@@ -709,9 +709,10 @@ controller_templates: # noqa: var-naming[no-role-prefix]
     # roles/aap/tasks/main.yml. Keep the key so re-enabling rebinds it here.
     credentials: "{{ [aap_flashblade_admin_credential_name] if aap_flashblade_admin_enabled | bool else [] }}"
     verbosity: 0
-  # Admin-only CSP install of the Portworx PX-CSI driver for Pure FlashBlade
-  # NFS on the selected VMaaS target cluster. Launched manually by a CSP
-  # administrator; never part of any tenant workflow and never triggered by
+  # Cloud Provider Admin (the OSAC persona; the cloud-provider-admin role)
+  # install of the Portworx PX-CSI driver for Pure FlashBlade NFS on the
+  # selected VMaaS target cluster. Launched manually by a Cloud Provider
+  # Admin; never part of any tenant workflow and never triggered by
   # OSAC tenant onboarding. The FlashBlade inputs arrive through the survey
   # (the password field masks the API token; the kubeconfig textarea is
   # marked secret); the playbook also accepts the storage-operations
@@ -797,9 +798,10 @@ controller_templates: # noqa: var-naming[no-role-prefix]
           default: ""
           new_question: true
           secret: true
-  # Admin-only creation of CSP-owned StorageClasses for Pure FlashBlade NFS
-  # through PX-CSI. Run manually after install-pure-csi-driver; OSAC
-  # discovers the resulting classes read-only (csp-managed labels) and never
+  # Cloud Provider Admin creation of CSP-owned StorageClasses for Pure
+  # FlashBlade NFS through PX-CSI. Run manually after
+  # install-pure-csi-driver; OSAC discovers the resulting classes read-only
+  # (csp-managed labels) and never
   # manages or deletes them. allow_simultaneous is false to keep concurrent
   # tier lists from racing on the same StorageClass names.
   - name: "{{ aap_prefix }}-create-pure-csp-storageclasses"
