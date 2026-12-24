@@ -106,17 +106,48 @@ oc get packagemanifest portworx-operator \
 
 The install does not install packages or mutate nodes. Before running it:
 
-- **Worker nodes**: an NFS client (`mount.nfs`, usually `nfs-common` /
-  `nfs-utils`) must be installed on every node that will mount FlashBlade
-  volumes.
+- **All nodes**: NFS utilities (`mount.nfs`, usually `nfs-common` /
+  `nfs-utils`) on every node that will mount FlashBlade volumes — per the
+  vendor's OpenShift install requirements this includes control-plane
+  nodes, not only workers.
+- **Node DNS**: each node must resolve the FlashBlade NFS endpoint with its
+  own DNS configuration. PX-CSI 26.1.1+ performs NFS mounts in the host
+  network and mount namespace, so cluster DNS (CoreDNS) is not used.
 - **Network**: the PX-CSI controller must reach the FlashBlade management
-  endpoint, and workload nodes must reach the NFS data endpoint.
+  endpoint, workload nodes must reach the NFS data endpoint, and the
+  Portworx Operator must reach `install.portworx.com` for its version
+  manifest (refreshed every 3 hours). Air-gapped targets need the
+  `px-versions` ConfigMap and a mirrored image registry instead
+  (`pure_storage_csi_image` override).
 - **Catalog**: the target OpenShift cluster must expose the Portworx Operator
   package on `certified-operators` with the channel configured above.
 - **Existing Subscription**: install.yml refuses to reconcile a Portworx
   Subscription it did not create (identified by the
   `app.kubernetes.io/managed-by: osac-aap` label). Have the owner remove it
   first.
+
+## Vendor-documented install method and deviations
+
+The install follows the vendor's officially supported PX-CSI procedure
+(Portworx CSI docs, "Install PX-CSI on OpenShift"): operator from the
+catalog, `px-pure-secret` holding `pure.json` in the StorageCluster
+namespace, then a StorageCluster that selects PX-CSI. PX-CSI is selected by
+`spec.image` (the PX-CSI driver image — the operator's default image is the
+Portworx Enterprise monitor, so an empty spec installs the wrong product)
+together with the `portworx.io/misc-args: "--oem px-csi"` annotation the
+StorageCluster CRD reference documents as selecting the CSI FA/FB license
+and build.
+
+Deviations from the documented procedure, and why:
+
+| Deviation | Vendor method | This install |
+|---|---|---|
+| Operator install | OperatorHub / Software Catalog UI into `portworx` | AAP-managed OLM Subscription into `portworx-operator` (isolated so the AllNamespaces CSV cannot affect unrelated InstallPlans); equivalent OLM objects |
+| Namespace | `portworx` | CSP-chosen `pure_storage_csi_target_namespace`; the vendor requires only that `px-pure-secret` and the StorageCluster share a namespace |
+| StorageCluster name | Central-generated `px-cluster-<uuid>` | `px-pure-csi` (`pure_storage_storagecluster_name`) |
+| Spec generation | Portworx Central spec generator (recommended) | Minimal hand-built spec per the documented StorageCluster schema; compare against a Central-generated spec when adopting a new PX-CSI version |
+| Default StorageClasses | Auto-created by the operator | Disabled (`portworx.io/disable-storage-class: "true"`): OSAC maps tenant disks per tier via the csp-managed labels, and unlabelled vendor defaults would bypass that mapping |
+| Ownership | — | `app.kubernetes.io/managed-by: osac-aap` labels; foreign Subscriptions, Secrets and StorageClusters are never reconciled |
 
 ## Post-install verification
 
@@ -131,12 +162,14 @@ kubectl get csinode <node-name> -o jsonpath='{.spec.drivers[*].name}'
 ```
 
 > Vendor-doc caveats to settle on the target bundle before calling this
-> supported: confirm the minimal StorageCluster spec actually selects **PX-CSI
-> (not Portworx Enterprise)** — `pxd.portworx.com` alone does not distinguish
-> them; capture the real readiness phase/condition pair (upstream distinguishes
-> phase `Running` from condition `Online`) and the controller/node pod names;
-> record the resolved CSV and driver image from the install summary; and verify
-> the controller actually consumes the same-namespace `px-pure-secret`.
+> supported: PX-CSI selection is now explicit (`spec.image` +
+> `--oem px-csi`), but still confirm the deployed pods run the PX-CSI image
+> and consume the same-namespace `px-pure-secret`; capture the real
+> readiness phase/condition pair (upstream distinguishes phase `Running`
+> from condition `Online`) and the controller/node pod names; record the
+> resolved CSV and driver image from the install summary; and validate the
+> image tag against the vendor's compatibility matrix for the target
+> Purity//FB version.
 
 ## StorageClass creation (`storageclass.yml`)
 

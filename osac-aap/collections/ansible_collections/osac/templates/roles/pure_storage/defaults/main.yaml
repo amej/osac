@@ -103,3 +103,16 @@ pure_storage_csi_operator_group: portworx-operator-group
 # Resources created by install.yml.
 pure_storage_csi_secret_name: px-pure-secret
 pure_storage_storagecluster_name: px-pure-csi
+
+# PX-CSI driver image for StorageCluster spec.image. The vendor's documented
+# install selects PX-CSI — not Portworx Enterprise — by setting spec.image to
+# the PX-CSI driver image (StorageCluster CRD reference: spec.image, "the
+# Portworx monitor image", default None); an empty spec deploys the
+# Enterprise monitor image instead. Verify the tag against the vendor's
+# compatibility matrix for the target Purity//FB version before relying on
+# this default, and keep it aligned with pure_storage_controller_image so
+# the target-cluster node plugin and the hub per-tenant controller run the
+# same driver build. Air-gapped targets mirror the image and override this
+# with the registry-local reference.
+pure_storage_csi_image: docker.io/portworx/px-pure-csi-driver:26.3.0
+pure_storage_csi_image_pull_policy: Always

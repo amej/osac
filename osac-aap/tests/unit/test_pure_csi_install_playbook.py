@@ -243,7 +243,23 @@ def test_install_playbook_happy_path(tmp_path: Path) -> None:
     storage_clusters = [d for d in definitions if d.get("kind") == "StorageCluster"]
     assert [cluster["metadata"]["name"] for cluster in storage_clusters] == ["px-pure-csi"]
     assert all(cluster["metadata"]["namespace"] == "portworx" for cluster in storage_clusters)
-    assert all(cluster["spec"] == {} for cluster in storage_clusters)
+    # The vendor's documented PX-CSI selection: spec.image is the PX-CSI
+    # driver image (the operator default is the Enterprise monitor) and
+    # misc-args selects the CSI FA/FB license. Default StorageClasses are
+    # disabled so workloads cannot bypass the csp-managed tier classes.
+    assert all(
+        cluster["spec"]["image"] == "docker.io/portworx/px-pure-csi-driver:26.3.0"
+        for cluster in storage_clusters
+    )
+    assert all(cluster["spec"]["imagePullPolicy"] == "Always" for cluster in storage_clusters)
+    assert all(
+        cluster["metadata"]["annotations"]["portworx.io/misc-args"] == "--oem px-csi"
+        for cluster in storage_clusters
+    )
+    assert all(
+        cluster["metadata"]["annotations"]["portworx.io/disable-storage-class"] == "true"
+        for cluster in storage_clusters
+    )
     assert all("stringData" not in cluster for cluster in storage_clusters)
 
     # px-pure-secret exists before the StorageCluster is created.
