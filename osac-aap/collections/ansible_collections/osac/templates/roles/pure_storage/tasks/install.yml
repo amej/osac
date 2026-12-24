@@ -256,10 +256,11 @@
 # The spec follows the vendor's documented PX-CSI install (Portworx CSI docs,
 # "Install PX-CSI on OpenShift" + StorageCluster CRD reference):
 #
-#   spec.image          selects the PX-CSI driver image. The operator's
-#                       default image is the Portworx Enterprise monitor, so
-#                       an empty spec does NOT install PX-CSI; the image is
-#                       what selects the product.
+#   spec.image          selects the PX-CSI driver image. The StorageCluster
+#                       CRD reference documents no default for spec.image,
+#                       so it must be set explicitly for the operator to
+#                       deploy PX-CSI; the vendor's generated PX-CSI specs
+#                       pin the px-pure-csi-driver image here.
 #   metadata.annotations "portworx.io/misc-args: --oem px-csi"
 #                       documented as "installed with the CSI FA/FB license,
 #                       determining the type of build and license".

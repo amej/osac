@@ -10,12 +10,18 @@
 # Required inputs (validated first):
 #   pure_storage_csp_storage_tiers — non-empty list of tiers; each item needs
 #     'name'. Optional per item: 'storageclass_name' (default
-#     pure-nfs-csp-managed-<name>), 'parameters' (StorageClass parameters),
+#     pure-nfs-csp-managed-<name>), 'parameters' (extra StorageClass
+#     parameters; may not override the reserved backend contract keys),
 #     'mount_options'.
+#   pure_storage_csp_nfs_server  — the shared Realm's NFS server (VIP)
+#   pure_storage_csp_nfs_policy  — the shared Realm's NFS export policy name
 #
-# The StorageClass parameter set must be confirmed against the PX-CSI vendor
-# documentation for the OpenShift/PX-CSI/Purity combination on the target
-# cluster before relying on any defaults; see the role README.md.
+# The CSP classes carry the same FlashBlade NFS backend contract as the
+# tenant-dispatch StorageClasses (backend: pure_file plus the Realm's NFS
+# server and export policy, and the hard-limit default), so a VM disk binds
+# against the same array-side contract in both the CSP-shared and per-tenant
+# models. Per the vendor's StorageClass reference these parameters select
+# the backend; nfsvers=4.1 is only a mount option.
 
 # The AAP survey delivers the tiers as a JSON string; -e runs can pass a
 # list directly. Extra vars outrank set_fact, so the normalization must
@@ -37,6 +43,42 @@
     fail_msg: >-
       pure_storage_csp_storage_tiers must be a non-empty list of tiers, each
       with a non-empty 'name' (for example [{name: gold}, {name: silver}]).
+
+- name: Require the shared Realm NFS contract inputs
+  ansible.builtin.assert:
+    that:
+      - pure_storage_csp_nfs_server is defined and pure_storage_csp_nfs_server | string | trim | length > 0
+      - pure_storage_csp_nfs_policy is defined and pure_storage_csp_nfs_policy | string | trim | length > 0
+    fail_msg: >-
+      pure_storage_csp_nfs_server and pure_storage_csp_nfs_policy must both
+      be set: every CSP class carries the FlashBlade NFS backend contract
+      (backend: pure_file plus the shared Realm's NFS server and export
+      policy), mirroring the tenant-dispatch StorageClass parameters.
+
+- name: Reject tier parameters that override the backend contract
+  # backend, pure_nfs_server and pure_nfs_policy describe the one shared
+  # FlashBlade backend and come from the inputs above; a per-tier override
+  # would point selected tiers at a different backend than the one the
+  # cluster-wide px-pure-secret authenticates against.
+  ansible.builtin.assert:
+    that:
+      - _pure_csp_reserved_overrides | length == 0
+    fail_msg: >-
+      Tier 'parameters' may not override backend, pure_nfs_server or
+      pure_nfs_policy (reserved for the shared FlashBlade backend contract).
+      Offending entries: {{ _pure_csp_reserved_overrides | join(', ') }}.
+  vars:
+    _pure_csp_reserved_overrides: >-
+      {% set _bad = [] -%}
+      {% for tier in _pure_csp_storage_tiers -%}
+      {% set _params = tier.parameters | default({}) -%}
+      {% for _key in ['backend', 'pure_nfs_server', 'pure_nfs_policy'] -%}
+      {% if _key in _params -%}
+      {% set _ = _bad.append(tier.name ~ ':' ~ _key) -%}
+      {% endif -%}
+      {% endfor -%}
+      {% endfor -%}
+      {{ _bad }}
 
 # Two tiers resolving to the same effective StorageClass name would make the
 # later loop iteration silently overwrite the earlier one's parameters.
@@ -108,6 +150,12 @@
       StorageClass it did not create; have the owner remove or rename them
       first.
 
+# The base parameters mirror the tenant-dispatch StorageClasses exactly
+# (backend: pure_file, the Realm's NFS server and export policy, and the
+# hard-limit default); tier parameters may add or override anything else
+# (the reserved keys are rejected above). Credentials are NOT referenced
+# per class: the CSP-shared driver reads the cluster-wide px-pure-secret
+# that install.yml created.
 - name: Ensure one CSP-owned StorageClass per tier
   kubernetes.core.k8s:
     state: present
@@ -120,7 +168,12 @@
           osac.openshift.io/tenant: csp-managed
           osac.openshift.io/storage-tier: "{{ item.name }}"
       provisioner: "{{ pure_storage_csi_provisioner }}"
-      parameters: "{{ item.parameters | default({}) }}"
+      parameters: >-
+        {{ {'backend': 'pure_file',
+            'pure_nfs_server': pure_storage_csp_nfs_server,
+            'pure_nfs_policy': pure_storage_csp_nfs_policy,
+            'pure_fb_hard_limit_enabled': 'true'}
+           | combine(item.parameters | default({})) }}
       mountOptions: "{{ item.mount_options | default([pure_storage_nfs_version]) }}"
   loop: "{{ _pure_csp_storage_tiers }}"
   loop_control:

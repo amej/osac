@@ -318,6 +318,8 @@ def test_storageclasses_playbook_requires_registered_driver(tmp_path: Path) -> N
     """Class creation refuses to run while the driver is not registered."""
     result, calls = run_playbook(tmp_path, "playbook_osac_create_pure_csp_storageclasses.yml", {
         "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+        "pure_storage_csp_nfs_server": "flashblade-nfs.example.com",
+        "pure_storage_csp_nfs_policy": "csp-shared-policy",
         "pure_storage_csp_storage_tiers": [{"name": "gold"}],
     })
     assert result.returncode != 0
@@ -338,12 +340,14 @@ def test_storageclasses_playbook_creates_csp_owned_classes(tmp_path: Path) -> No
         "playbook_osac_create_pure_csp_storageclasses.yml",
         {
             "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+            "pure_storage_csp_nfs_server": "flashblade-nfs.example.com",
+            "pure_storage_csp_nfs_policy": "csp-shared-policy",
             "pure_storage_csp_storage_tiers": [
                 {"name": "gold"},
                 {
                     "name": "silver",
                     "storageclass_name": "custom-silver",
-                    "parameters": {"pure_nfs_server": "flashblade-nfs.example.com"},
+                    "parameters": {"pure_fb_hard_limit_enabled": "false"},
                 },
             ],
         },
@@ -362,8 +366,20 @@ def test_storageclasses_playbook_creates_csp_owned_classes(tmp_path: Path) -> No
     }
     assert by_name["pure-nfs-csp-managed-gold"]["provisioner"] == "pxd.portworx.com"
     assert by_name["pure-nfs-csp-managed-gold"]["mountOptions"] == ["nfsvers=4.1"]
-    assert by_name["pure-nfs-csp-managed-gold"]["parameters"] == {}
-    assert by_name["custom-silver"]["parameters"] == {"pure_nfs_server": "flashblade-nfs.example.com"}
+    # The base backend contract mirrors the tenant-dispatch StorageClasses;
+    # tier parameters may only add to or override non-reserved entries.
+    assert by_name["pure-nfs-csp-managed-gold"]["parameters"] == {
+        "backend": "pure_file",
+        "pure_nfs_server": "flashblade-nfs.example.com",
+        "pure_nfs_policy": "csp-shared-policy",
+        "pure_fb_hard_limit_enabled": "true",
+    }
+    assert by_name["custom-silver"]["parameters"] == {
+        "backend": "pure_file",
+        "pure_nfs_server": "flashblade-nfs.example.com",
+        "pure_nfs_policy": "csp-shared-policy",
+        "pure_fb_hard_limit_enabled": "false",
+    }
     assert by_name["custom-silver"]["metadata"]["labels"]["osac.openshift.io/storage-tier"] == "silver"
     assert all(c["metadata"]["labels"]["osac.openshift.io/tenant"] == "csp-managed" for c in classes)
 
@@ -386,6 +402,8 @@ def test_storageclasses_playbook_refuses_foreign_class(tmp_path: Path) -> None:
         "playbook_osac_create_pure_csp_storageclasses.yml",
         {
             "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+            "pure_storage_csp_nfs_server": "flashblade-nfs.example.com",
+            "pure_storage_csp_nfs_policy": "csp-shared-policy",
             "pure_storage_csp_storage_tiers": [{"name": "gold"}],
         },
         state_seed=seeded,
@@ -452,6 +470,8 @@ def test_storageclasses_playbook_parses_json_tier_string(tmp_path: Path) -> None
         "playbook_osac_create_pure_csp_storageclasses.yml",
         {
             "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+            "pure_storage_csp_nfs_server": "flashblade-nfs.example.com",
+            "pure_storage_csp_nfs_policy": "csp-shared-policy",
             "pure_storage_csp_storage_tiers": json.dumps([
                 {"name": "gold"},
                 {"name": "silver", "storageclass_name": "custom-silver"},
@@ -473,6 +493,8 @@ def test_storageclasses_playbook_rejects_duplicate_effective_names(tmp_path: Pat
         "playbook_osac_create_pure_csp_storageclasses.yml",
         {
             "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+            "pure_storage_csp_nfs_server": "flashblade-nfs.example.com",
+            "pure_storage_csp_nfs_policy": "csp-shared-policy",
             "pure_storage_csp_storage_tiers": [
                 {"name": "gold"},
                 {"name": "gold"},
@@ -481,4 +503,42 @@ def test_storageclasses_playbook_rejects_duplicate_effective_names(tmp_path: Pat
     )
     assert result.returncode != 0
     assert "duplicate StorageClass names" in result.stdout
+    assert calls == []
+
+
+def test_storageclasses_playbook_requires_nfs_contract_inputs(tmp_path: Path) -> None:
+    """The shared Realm NFS inputs are validated before any cluster access."""
+    result, calls = run_playbook(
+        tmp_path,
+        "playbook_osac_create_pure_csp_storageclasses.yml",
+        {
+            "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+            "pure_storage_csp_nfs_server": "flashblade-nfs.example.com",
+            "pure_storage_csp_storage_tiers": [{"name": "gold"}],
+        },
+    )
+    assert result.returncode != 0
+    assert "pure_storage_csp_nfs_server and pure_storage_csp_nfs_policy" in result.stdout
+    assert calls == []
+
+
+def test_storageclasses_playbook_rejects_backend_contract_overrides(tmp_path: Path) -> None:
+    """Tier parameters may not override the shared backend contract keys."""
+    result, calls = run_playbook(
+        tmp_path,
+        "playbook_osac_create_pure_csp_storageclasses.yml",
+        {
+            "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+            "pure_storage_csp_nfs_server": "flashblade-nfs.example.com",
+            "pure_storage_csp_nfs_policy": "csp-shared-policy",
+            "pure_storage_csp_storage_tiers": [
+                {"name": "gold", "parameters": {"backend": "pure_block"}},
+                {"name": "silver", "parameters": {"pure_nfs_policy": "other-policy"}},
+            ],
+        },
+    )
+    assert result.returncode != 0
+    assert "may not override backend, pure_nfs_server or pure_nfs_policy" in result.stdout
+    assert "gold:backend" in result.stdout
+    assert "silver:pure_nfs_policy" in result.stdout
     assert calls == []

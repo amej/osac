@@ -132,11 +132,11 @@ The install follows the vendor's officially supported PX-CSI procedure
 (Portworx CSI docs, "Install PX-CSI on OpenShift"): operator from the
 catalog, `px-pure-secret` holding `pure.json` in the StorageCluster
 namespace, then a StorageCluster that selects PX-CSI. PX-CSI is selected by
-`spec.image` (the PX-CSI driver image — the operator's default image is the
-Portworx Enterprise monitor, so an empty spec installs the wrong product)
-together with the `portworx.io/misc-args: "--oem px-csi"` annotation the
-StorageCluster CRD reference documents as selecting the CSI FA/FB license
-and build.
+`spec.image` (the StorageCluster CRD reference documents **no default** for
+it, so it must be set explicitly; the vendor's generated PX-CSI specs pin
+the `px-pure-csi-driver` image here) together with the
+`portworx.io/misc-args: "--oem px-csi"` annotation the CRD reference
+documents as selecting the CSI FA/FB license and build.
 
 Deviations from the documented procedure, and why:
 
@@ -174,13 +174,28 @@ kubectl get csinode <node-name> -o jsonpath='{.spec.drivers[*].name}'
 ## StorageClass creation (`storageclass.yml`)
 
 Requires the CSIDriver to be registered (run the install playbook first).
-Input: `pure_storage_csp_storage_tiers`, a non-empty list of tiers, each with
-a `name`; optional per tier: `storageclass_name`, `parameters`,
-`mount_options` (defaults to `[pure_storage_nfs_version]`, `nfsvers=4.1`).
+Inputs: `pure_storage_csp_storage_tiers`, a non-empty list of tiers, each
+with a `name`; optional per tier: `storageclass_name`, `parameters` (may
+not override `backend`, `pure_nfs_server` or `pure_nfs_policy`),
+`mount_options` (defaults to `[pure_storage_nfs_version]`,
+`nfsvers=4.1`); plus `pure_storage_csp_nfs_server` and
+`pure_storage_csp_nfs_policy` — the shared Realm's NFS server and export
+policy.
+
+Every class carries the same FlashBlade NFS backend contract as the
+tenant-dispatch StorageClasses: `backend: pure_file`, the Realm's
+`pure_nfs_server` and `pure_nfs_policy`, and
+`pure_fb_hard_limit_enabled: "true"` (per the vendor's StorageClass
+reference these parameters select the backend; `nfsvers=4.1` is only a
+mount option). Credentials are not referenced per class — the CSP-shared
+driver authenticates with the cluster-wide `px-pure-secret`.
 
 Classes are labeled `osac.openshift.io/tenant: csp-managed` and
 `osac.openshift.io/storage-tier: <tier>` so OSAC discovers exactly one class
 per tier and reports StorageReady; OSAC never manages or deletes them.
 
-> The StorageClass `parameters` set must be confirmed against the PX-CSI
-> vendor documentation for the target cluster before relying on defaults.
+> Vendor-doc caveats to settle on the target bundle before calling this
+> supported: confirm the parameter names against the PX-CSI StorageClass
+> reference for the deployed PX-CSI version, and prove the full VM-disk
+> lifecycle (bind, mount, guest I/O, clean delete) against the shared
+> Realm — a registered CSIDriver alone proves none of that.

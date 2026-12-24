@@ -214,8 +214,15 @@ def test_pure_csp_admin_surveys_live_on_their_templates(controller_config):
     classes = by_name["test-prefix-create-pure-csp-storageclasses"]
     assert classes["survey_enabled"] is True
     questions = {q["variable"]: q for q in classes["survey_spec"]["spec"]}
-    assert set(questions) == {"pure_storage_csp_storage_tiers", "remote_cluster_kubeconfig"}
+    assert set(questions) == {
+        "pure_storage_csp_storage_tiers",
+        "pure_storage_csp_nfs_server",
+        "pure_storage_csp_nfs_policy",
+        "remote_cluster_kubeconfig",
+    }
     assert questions["pure_storage_csp_storage_tiers"]["required"] is True
+    assert questions["pure_storage_csp_nfs_server"]["required"] is True
+    assert questions["pure_storage_csp_nfs_policy"]["required"] is True
     assert questions["remote_cluster_kubeconfig"]["secret"] is True
 
 

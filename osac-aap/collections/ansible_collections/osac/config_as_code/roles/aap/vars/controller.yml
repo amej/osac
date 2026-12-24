@@ -829,6 +829,24 @@ controller_templates: # noqa: var-naming[no-role-prefix]
           max: 65535
           default: "[]"
           new_question: true
+        - question_name: "pure_storage_csp_nfs_server"
+          question_description: "NFS server (VIP) of the shared FlashBlade Realm"
+          required: true
+          type: "text"
+          variable: "pure_storage_csp_nfs_server"
+          min: 0
+          max: 1024
+          default: ""
+          new_question: true
+        - question_name: "pure_storage_csp_nfs_policy"
+          question_description: "NFS export policy name of the shared FlashBlade Realm"
+          required: true
+          type: "text"
+          variable: "pure_storage_csp_nfs_policy"
+          min: 0
+          max: 1024
+          default: ""
+          new_question: true
         - question_name: "remote_cluster_kubeconfig"
           question_description: "Kubeconfig content for the selected VMaaS target cluster; leave empty to use the worker's mounted kubeconfig"
           required: false
