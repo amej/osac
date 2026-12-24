@@ -713,16 +713,30 @@ controller_templates: # noqa: var-naming[no-role-prefix]
   # install of the OSAC CSI driver (meta-driver) with the Pure FlashBlade
   # NFS backend on the selected VMaaS target cluster — the meta-driver
   # variant of the Pure install; the sibling purecsi branch installs the
-  # vendor's PX-CSI natively instead. Launched manually by a Cloud
-  # Provider Admin; never part of any tenant workflow and never triggered
-  # by OSAC tenant onboarding. The FlashBlade and fulfillment
-  # inputs arrive through the survey (the password field masks the API
-  # token; the kubeconfig textarea is marked secret); the playbook also
-  # accepts the storage-operations worker's mounted
-  # OSAC_REMOTE_CLUSTER_KUBECONFIG as the target kubeconfig. The survey
-  # lives directly on this entry because the vendored
-  # controller_job_templates role reads survey_enabled/survey_spec from each
-  # controller_templates item.
+  # vendor's PX-CSI natively instead. Only the px-pure-csi-driver node
+  # plugin runs on the target, socket-served behind the OSAC node plugin
+  # (pure=none route; the vendor controller stays per-tenant on the hub) —
+  # see the pure_storage role README.md for the routing model, the
+  # deviations from the vendor's documented install, and related tracking.
+  #
+  # Launched manually: this template is not a node in any workflow and has
+  # no automated trigger — a Cloud Provider Admin starts the job by hand
+  # from the AAP controller against the storage-operations inventory.
+  # OSAC tenant onboarding never launches this template, but it can install
+  # or converge the SAME csi-driver Helm release through its own gated
+  # dispatch (operator.vmaasCsiDriverInstall.enabled, OSAC-9188; the hub is
+  # the VMaaS target on single-cluster profiles) — which is why the
+  # playbook merges its values into the deployed release rather than
+  # replacing them. The CSP StorageClasses the sibling template creates are
+  # consumed by tenant onboarding read-only (csp-managed discovery).
+  #
+  # The FlashBlade and fulfillment inputs arrive through the survey (the
+  # password field masks the API token; the kubeconfig textarea is marked
+  # secret); the playbook also accepts the storage-operations worker's
+  # mounted OSAC_REMOTE_CLUSTER_KUBECONFIG as the target kubeconfig. The
+  # survey lives directly on this entry because the vendored
+  # controller_job_templates role reads survey_enabled/survey_spec from
+  # each controller_templates item.
   #
   # Concurrency: allow_simultaneous is false because the install takes over
   # the csi-driver Helm release, px-pure-secret and the copied fulfillment

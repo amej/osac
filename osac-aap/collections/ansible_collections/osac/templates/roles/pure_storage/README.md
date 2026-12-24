@@ -235,12 +235,23 @@ scope here.
 
 ## AAP job templates
 
-Both playbooks are published as admin-only AAP job templates by
-config-as-code (`config_as_code/roles/aap/vars/controller.yml`):
+Both playbooks are published as AAP job templates by config-as-code
+(`config_as_code/roles/aap/vars/controller.yml`):
 `<prefix>-install-pure-csi-driver` and
 `<prefix>-create-pure-csp-storageclasses`, both on the `storage-operations`
-inventory and instance group, `allow_simultaneous: false`, never part of
-any workflow and never triggered by OSAC tenant onboarding — a CSP
-administrator launches them by hand. The install survey additionally
-collects the fulfillment endpoint and issuer URL next to the FlashBlade
-inputs and target kubeconfig.
+inventory and instance group with `allow_simultaneous: false`.
+
+**Launched manually.** Neither template is a node in any workflow and
+neither has an automated trigger: a Cloud Provider Admin (the OSAC persona,
+the `cloud-provider-admin` role) starts each job by hand from the AAP
+controller. OSAC tenant onboarding never launches these templates — but it
+can install or converge the **same `csi-driver` Helm release** through its
+own gated dispatch (`operator.vmaasCsiDriverInstall.enabled`, OSAC-9188;
+the hub is the VMaaS target on single-cluster profiles), which is why the
+install playbook merges its values into the deployed release rather than
+replacing them. The classes this surface creates are consumed by tenant
+onboarding read-only (csp-managed discovery); the install itself is never
+onboarding-triggered.
+
+The install survey additionally collects the fulfillment endpoint and
+issuer URL next to the FlashBlade inputs and target kubeconfig.
