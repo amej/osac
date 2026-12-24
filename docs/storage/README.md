@@ -75,9 +75,11 @@ deployment is a *profile* that combines one choice from each dimension; the
 **Cloud Provider Admin (configuring storage)**
 
 1. [Ownership models](ownership/) and [tenancy models](tenancy/)
-2. The provider page for your platform (today: [NetApp](providers/netapp.md))
+2. The provider page for your platform (today: [NetApp](providers/netapp.md),
+   [Pure Storage](providers/pure.md))
 3. The profile guide for your combination (today:
-   [CSP-managed NetApp, shared](guides/csp-managed-netapp-shared.md))
+   [CSP-managed NetApp, shared](guides/csp-managed-netapp-shared.md),
+   [CSP-managed Pure Storage, shared](guides/csp-managed-pure-shared.md))
 4. For VAST NFS tiers on CaaS tenant clusters: the
    [CSP prerequisites on VAST](guides/claas-vast-file-prerequisites.md), then
    the [end-to-end guide](guides/claas-vast-nfs.md)
@@ -99,4 +101,5 @@ deployment is a *profile* that combines one choice from each dimension; the
 - [providers/](providers/): vendor integration requirements
 - [architecture/](architecture/): how the OSAC storage control plane works
 - [guides/](guides/): lifecycle guides and deployment profiles, including
-  [VAST NFS storage on CLaaS clusters](guides/claas-vast-nfs.md)
+  [VAST NFS storage on CLaaS clusters](guides/claas-vast-nfs.md) and
+  [CSP-managed Pure Storage with a shared storage tenant](guides/csp-managed-pure-shared.md)
