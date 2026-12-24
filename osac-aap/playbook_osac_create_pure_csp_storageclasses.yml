@@ -1,11 +1,12 @@
 ---
 # CSP-admin creation of CSP-owned StorageClasses for Pure FlashBlade NFS
-# through the Portworx PX-CSI driver, on the selected VMaaS target cluster
-# (the OpenShift cluster where tenant VMs run — never a CaaS/ClusterOrder
-# guest cluster). Run explicitly by a CSP administrator after
-# playbook_osac_install_pure_csi_driver.yml; OSAC discovers the classes
-# read-only (csp-managed labels) and never manages or deletes them. See the
-# pure_storage role README.md for the StorageClass parameter caveats.
+# through the OSAC CSI driver (meta-driver), on the selected VMaaS target
+# cluster (the OpenShift cluster where tenant VMs run — never a
+# CaaS/ClusterOrder guest cluster). Run explicitly by a CSP administrator
+# after playbook_osac_install_pure_csi_driver.yml; OSAC discovers the
+# classes read-only (csp-managed labels) and never manages or deletes
+# them. See the pure_storage role README.md for the meta-driver class
+# contract and the csp-managed tenant open question.
 #
 # Required extra vars:
 #   pure_storage_csp_storage_tiers — non-empty list of tiers, each with a
@@ -24,7 +25,7 @@
 #      create-pure-csp-storageclasses survey passes content, not a path);
 #   3. the storage-operations worker's mounted OSAC_REMOTE_CLUSTER_KUBECONFIG
 #      (REMOTE_CLUSTER_KUBECONFIG_SECRET_NAME), when the survey field is empty.
-- name: Create CSP-owned StorageClasses for the Pure CSI driver on the selected VMaaS target cluster
+- name: Create CSP-owned StorageClasses for the OSAC CSI driver on the selected VMaaS target cluster
   hosts: localhost
   connection: local
   gather_facts: false

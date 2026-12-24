@@ -1,4 +1,4 @@
-"""Run the CSP-admin PX-CSI playbooks with recorded Kubernetes modules."""
+"""Run the CSP-admin OSAC CSI driver playbooks with recorded modules."""
 
 import json
 import os
@@ -8,19 +8,21 @@ from pathlib import Path
 
 OSAC_AAP = Path(__file__).resolve().parents[2]
 
-# Stateful Kubernetes module doubles for the CSP-admin PX-CI playbook tests.
-# The k8s module stores applied definitions; k8s_info synthesizes the OLM and
-# Portworx resources the playbooks wait for (Subscription status, Succeeded
-# CSV, PackageManifest catalog status, established CRDs, Online StorageCluster)
-# and registers the pxd.portworx.com CSIDriver when a StorageCluster is
-# created, the way the real operator would.
+# Stateful module doubles for the CSP-admin OSAC CSI driver playbook tests.
+# k8s stores applied definitions; k8s_info synthesizes the driver resources
+# the playbooks wait for (CSIDriver registration after the Helm install,
+# available DaemonSet/Deployment status) and returns stored Secrets,
+# ConfigMaps and StorageClasses. helm records the release values and
+# registers the csi.osac.openshift.io CSIDriver in the shared state file,
+# the way the chart would; helm_info reports a previously-installed release
+# so the vendorSockets convergence can be exercised.
 PX_CSI_RECORDER = """
 import json
 import os
 from pathlib import Path
 from ansible.module_utils.basic import AnsibleModule
 
-module = AnsibleModule(argument_spec={
+_K8S_SPEC = {
     "api_version": {"type": "str"},
     "kind": {"type": "str"},
     "name": {"type": "str"},
@@ -31,7 +33,27 @@ module = AnsibleModule(argument_spec={
     "definition": {"type": "dict"},
     "apply": {"type": "bool"},
     "server_side_apply": {"type": "dict"},
-})
+}
+_SPECS = {
+    "k8s": _K8S_SPEC,
+    "k8s_info": _K8S_SPEC,
+    "helm": {
+        "name": {"type": "str"},
+        "chart_ref": {"type": "str"},
+        "chart_version": {"type": "str"},
+        "release_namespace": {"type": "str"},
+        "release_state": {"type": "str"},
+        "release_values": {"type": "dict"},
+        "reuse_values": {"type": "bool", "default": False},
+        "kubeconfig": {"type": "str"},
+    },
+    "helm_info": {
+        "name": {"type": "str"},
+        "release_namespace": {"type": "str"},
+        "kubeconfig": {"type": "str"},
+    },
+}
+module = AnsibleModule(argument_spec=_SPECS[Path(__file__).stem])
 params = module.params
 with open(os.environ["OSAC_PX_CSI_CAPTURE"], "a") as capture:
     capture.write(json.dumps({"module": Path(__file__).stem, **params}) + "\\n")
@@ -47,14 +69,6 @@ key = json.dumps((resource, name, namespace))
 if Path(__file__).stem == "k8s":
     if params.get("state") == "present":
         state[key] = definition
-        # Double for the Portworx operator: creating the StorageCluster
-        # brings its CSI driver online and registers pxd.portworx.com.
-        if resource == "StorageCluster":
-            state[json.dumps(("CSIDriver", "pxd.portworx.com", None))] = {
-                "apiVersion": "storage.k8s.io/v1",
-                "kind": "CSIDriver",
-                "metadata": {"name": "pxd.portworx.com"},
-            }
         state_path.write_text(json.dumps(state))
         module.exit_json(changed=True, result=definition)
     if params.get("state") == "absent":
@@ -63,37 +77,35 @@ if Path(__file__).stem == "k8s":
         module.exit_json(changed=True)
     module.exit_json(changed=False)
 
+if Path(__file__).stem == "helm":
+    release_namespace = params.get("release_namespace")
+    release_key = json.dumps(("HelmRelease", name, release_namespace))
+    state[release_key] = {"values": params.get("release_values") or {}}
+    # Double for the csi-driver chart: installing the release registers the
+    # meta-driver's CSIDriver, which the install playbook waits for.
+    state[json.dumps(("CSIDriver", "csi.osac.openshift.io", None))] = {
+        "apiVersion": "storage.k8s.io/v1",
+        "kind": "CSIDriver",
+        "metadata": {"name": "csi.osac.openshift.io"},
+    }
+    state_path.write_text(json.dumps(state))
+    module.exit_json(changed=True)
+
+if Path(__file__).stem == "helm_info":
+    release = state.get(
+        json.dumps(("HelmRelease", name, params.get("release_namespace")))
+    )
+    if release:
+        module.exit_json(changed=False, status={"values": release["values"]})
+    module.exit_json(changed=False, status=None)
+
 stored = state.get(key)
-if resource == "Subscription":
-    resources = [dict(stored, status={
-        "currentCSV": "portworx-operator.v26.2.2",
-        "installedCSV": "portworx-operator.v26.2.2",
-    })] if stored else []
-elif resource == "ClusterServiceVersion":
-    resources = [{"metadata": {"name": name}, "status": {"phase": "Succeeded"}}]
-elif resource == "PackageManifest":
-    resources = [{
-        "metadata": {"name": name},
-        "status": {
-            "catalogSource": "certified-operators",
-            "catalogSourceNamespace": "openshift-marketplace",
-            "defaultChannel": "stable",
-            "packageName": name,
-            "channels": [{"name": "stable", "currentCSV": "portworx-operator.v26.2.2"}],
-        },
-    }]
-elif resource == "CustomResourceDefinition":
-    resources = [{
-        "metadata": {"name": name},
-        "status": {"conditions": [{"type": "Established", "status": "True"}]},
-    }]
-elif resource == "StorageCluster":
-    if stored:
-        resources = [dict(stored, status={
-            "conditions": [{"type": "Online", "status": "True"}]
-        })]
-    else:
-        resources = []
+if resource == "DaemonSet":
+    resources = [{"metadata": {"name": name, "namespace": namespace},
+                  "status": {"numberUnavailable": 0}}]
+elif resource == "Deployment":
+    resources = [{"metadata": {"name": name, "namespace": namespace},
+                  "status": {"availableReplicas": 1}}]
 else:
     resources = [stored] if stored else []
 module.exit_json(changed=False, resources=resources)
@@ -107,10 +119,10 @@ def run_playbook(
     state_seed: dict | None = None,
     env_overrides: dict | None = None,
 ) -> tuple[subprocess.CompletedProcess, list[dict]]:
-    """Run one CSP-admin playbook with recorded Kubernetes module calls."""
+    """Run one CSP-admin playbook with recorded Kubernetes and Helm modules."""
     modules = tmp_path / "ansible_collections/kubernetes/core/plugins/modules"
-    modules.mkdir(parents=True)
-    for name in ("k8s", "k8s_info"):
+    modules.mkdir(parents=True, exist_ok=True)
+    for name in ("k8s", "k8s_info", "helm", "helm_info"):
         (modules / f"{name}.py").write_text(PX_CSI_RECORDER)
 
     capture = tmp_path / "px-csi-calls.jsonl"
@@ -130,6 +142,8 @@ def run_playbook(
         "ANSIBLE_LOCALHOST_WARNING": "False",
         "OSAC_PX_CSI_CAPTURE": str(capture),
         "OSAC_PX_CSI_STATE": str(state),
+        "OSAC_CSI_DRIVER_CHART_REF": "",
+        "OSAC_CSI_DRIVER_CHART_VERSION": "1.2.3",
     }
     for key, value in (env_overrides or {}).items():
         if value is None:
@@ -164,125 +178,286 @@ def index_of_applied(calls: list[dict], kind: str, name: str) -> int:
     raise AssertionError(f"No applied {kind} {name!r} in captured calls")
 
 
+INSTALL_VARS = {
+    "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+    "pure_storage_flashblade_mgmt_endpoint": "flashblade-mgmt.example.com",
+    "pure_storage_flashblade_nfs_endpoint": "flashblade-nfs.example.com",
+    "pure_storage_flashblade_api_token": secrets.token_hex(16),
+    "pure_storage_realm": "demo-realm",
+    "pure_storage_csi_target_namespace": "portworx",
+    "pure_storage_csi_fulfillment_endpoint": "fulfillment-api.osac.svc:8000",
+    "pure_storage_csi_fulfillment_issuer_url": "https://keycloak.example/realms/osac",
+}
+
+HUB_CREDENTIALS_KEY = json.dumps(
+    ("Secret", "fulfillment-controller-credentials", "osac")
+)
+HUB_CA_BUNDLE_KEY = json.dumps(("ConfigMap", "ca-bundle", "osac"))
+
+HUB_SEED = {
+    HUB_CREDENTIALS_KEY: {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": "fulfillment-controller-credentials",
+            "namespace": "osac",
+        },
+        "data": {"client-id": "aGVsbG8=", "client-secret": "c2VjcmV0"},
+    },
+    HUB_CA_BUNDLE_KEY: {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {"name": "ca-bundle", "namespace": "osac"},
+        "data": {"bundle.pem": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg=="},
+    },
+}
+
+
+def seeded_storageclasses(tiers: list[dict]) -> dict:
+    """State seed with the meta-driver CSIDriver registered."""
+    return {
+        json.dumps(("CSIDriver", "csi.osac.openshift.io", None)): {
+            "apiVersion": "storage.k8s.io/v1",
+            "kind": "CSIDriver",
+            "metadata": {"name": "csi.osac.openshift.io"},
+        },
+        **{
+            json.dumps(("StorageClass", sc["metadata"]["name"], None)): sc
+            for sc in tiers
+        },
+    }
+
+
 def test_install_playbook_requires_target_kubeconfig(tmp_path: Path) -> None:
-    """Without a target kubeconfig the playbook fails before any cluster call."""
-    result, calls = run_playbook(tmp_path, "playbook_osac_install_pure_csi_driver.yml", {
-        "pure_storage_flashblade_mgmt_endpoint": "flashblade-mgmt.example.com",
-        "pure_storage_flashblade_nfs_endpoint": "flashblade-nfs.example.com",
-        "pure_storage_flashblade_api_token": secrets.token_hex(16),
-        "pure_storage_realm": "demo-realm",
-        "pure_storage_csi_target_namespace": "portworx",
-    })
+    vars = {k: v for k, v in INSTALL_VARS.items() if k != "remote_cluster_kubeconfig"}
+    result, calls = run_playbook(tmp_path, "playbook_osac_install_pure_csi_driver.yml", vars)
     assert result.returncode != 0
-    assert "remote_cluster_kubeconfig" in result.stdout
+    assert "Set remote_cluster_kubeconfig" in result.stdout
     assert calls == []
 
 
 def test_install_playbook_fails_fast_on_missing_flashblade_inputs(tmp_path: Path) -> None:
-    """Missing FlashBlade inputs abort before any cluster access."""
-    result, calls = run_playbook(tmp_path, "playbook_osac_install_pure_csi_driver.yml", {
-        "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-        "pure_storage_realm": "demo-realm",
-        "pure_storage_csi_target_namespace": "portworx",
-    })
-    assert result.returncode != 0
-    assert "pure_storage_flashblade_mgmt_endpoint" in result.stdout
-    assert "must all be set" in result.stdout
+    """Input validation runs before the first cluster access."""
+    for missing in (
+        "pure_storage_flashblade_mgmt_endpoint",
+        "pure_storage_flashblade_nfs_endpoint",
+        "pure_storage_flashblade_api_token",
+        "pure_storage_realm",
+        "pure_storage_csi_target_namespace",
+    ):
+        vars = {k: v for k, v in INSTALL_VARS.items() if k != missing}
+        result, calls = run_playbook(
+            tmp_path, "playbook_osac_install_pure_csi_driver.yml", vars
+        )
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert missing in result.stdout
+        assert calls == []
+
+
+def test_install_playbook_fails_fast_on_missing_fulfillment_wiring(tmp_path: Path) -> None:
+    """The fulfillment endpoint and issuer URL are required together."""
+    for missing in (
+        "pure_storage_csi_fulfillment_endpoint",
+        "pure_storage_csi_fulfillment_issuer_url",
+    ):
+        vars = {k: v for k, v in INSTALL_VARS.items() if k != missing}
+        result, calls = run_playbook(
+            tmp_path, "playbook_osac_install_pure_csi_driver.yml", vars
+        )
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "pure_storage_csi_fulfillment" in result.stdout
+        assert calls == []
+
+
+def test_install_playbook_fails_fast_without_chart_version(tmp_path: Path) -> None:
+    result, calls = run_playbook(
+        tmp_path,
+        "playbook_osac_install_pure_csi_driver.yml",
+        INSTALL_VARS,
+        env_overrides={"OSAC_CSI_DRIVER_CHART_VERSION": None},
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "csi-driver chart version" in result.stdout
     assert calls == []
 
 
 def test_install_playbook_happy_path(tmp_path: Path) -> None:
-    """The install creates the OLM chain, secret and StorageCluster in order."""
-    token = secrets.token_hex(16)
-    result, calls = run_playbook(tmp_path, "playbook_osac_install_pure_csi_driver.yml", {
-        "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-        "pure_storage_flashblade_mgmt_endpoint": "flashblade-mgmt.example.com",
-        "pure_storage_flashblade_nfs_endpoint": "flashblade-nfs.example.com",
-        "pure_storage_flashblade_api_token": token,
-        "pure_storage_realm": "demo-realm",
-        "pure_storage_csi_target_namespace": "portworx",
-    })
+    """The install wires credentials and Helm values for the meta-driver."""
+    result, calls = run_playbook(
+        tmp_path,
+        "playbook_osac_install_pure_csi_driver.yml",
+        INSTALL_VARS,
+        state_seed=HUB_SEED,
+    )
     assert result.returncode == 0, result.stdout + result.stderr
 
-    assert calls
-    assert all(call["kubeconfig"] == "/fixture/workload.kubeconfig" for call in calls)
+    assert all(
+        call["kubeconfig"] in ("/fixture/workload.kubeconfig", None) for call in calls
+    )
+
+    # Hub-side reads never inherit the target kubeconfig.
+    hub_reads = [
+        call
+        for call in calls
+        if call["module"] == "k8s_info"
+        and call.get("name") in ("fulfillment-controller-credentials", "ca-bundle")
+    ]
+    assert {call["name"] for call in hub_reads} == {
+        "fulfillment-controller-credentials",
+        "ca-bundle",
+    }
+    assert all(call["kubeconfig"] is None for call in hub_reads)
 
     definitions = applied_definitions(calls)
     namespaces = sorted(d["metadata"]["name"] for d in definitions if d.get("kind") == "Namespace")
-    assert namespaces == ["portworx", "portworx-operator"]
-
-    operator_groups = [d for d in definitions if d.get("kind") == "OperatorGroup"]
-    assert [group["metadata"]["name"] for group in operator_groups] == ["portworx-operator-group"]
-    assert all(group["spec"]["targetNamespaces"] == [] for group in operator_groups)
-
-    subscriptions = [d for d in definitions if d.get("kind") == "Subscription"]
-    assert len(subscriptions) == 1
-    subscription = subscriptions[0]
-    assert subscription["metadata"]["name"] == "portworx-operator"
-    assert subscription["metadata"]["namespace"] == "portworx-operator"
-    assert subscription["metadata"]["labels"]["osac.openshift.io/native-csi-provider"] == "pure"
-    assert subscription["spec"] == {
-        "channel": "stable",
-        "installPlanApproval": "Automatic",
-        "name": "portworx-operator",
-        "source": "certified-operators",
-        "sourceNamespace": "openshift-marketplace",
+    assert namespaces == ["portworx"]
+    namespace = namespaces and definitions[0]
+    assert namespace["metadata"]["labels"] == {
+        "app.kubernetes.io/managed-by": "osac-aap",
+        "osac.openshift.io/tenant": "csp-managed",
+        "pod-security.kubernetes.io/enforce": "privileged",
+        "pod-security.kubernetes.io/warn": "privileged",
     }
 
     secret_defs = [d for d in definitions if d.get("kind") == "Secret"]
-    assert [secret["metadata"]["name"] for secret in secret_defs] == ["px-pure-secret"]
-    assert secret_defs[0]["metadata"]["namespace"] == "portworx"
-    pure_json = json.loads(secret_defs[0]["stringData"]["pure.json"])
+    assert [s["metadata"]["name"] for s in secret_defs] == [
+        "px-pure-secret",
+        "fulfillment-controller-credentials",
+    ]
+    pure_json = json.loads(
+        next(s for s in secret_defs if s["metadata"]["name"] == "px-pure-secret")["stringData"]["pure.json"]
+    )
     assert pure_json["FlashBlades"] == [{
         "MgmtEndPoint": "flashblade-mgmt.example.com",
         "NFSEndPoint": "flashblade-nfs.example.com",
-        "APIToken": token,
+        "APIToken": INSTALL_VARS["pure_storage_flashblade_api_token"],
         "Realm": "demo-realm",
     }]
+    copied_credentials = next(
+        s for s in secret_defs if s["metadata"]["name"] == "fulfillment-controller-credentials"
+    )
+    assert copied_credentials["metadata"]["namespace"] == "portworx"
+    assert copied_credentials["data"] == {"client-id": "aGVsbG8=", "client-secret": "c2VjcmV0"}
 
-    storage_clusters = [d for d in definitions if d.get("kind") == "StorageCluster"]
-    assert [cluster["metadata"]["name"] for cluster in storage_clusters] == ["px-pure-csi"]
-    assert all(cluster["metadata"]["namespace"] == "portworx" for cluster in storage_clusters)
-    # The vendor's documented PX-CSI selection: spec.image is the PX-CSI
-    # driver image (the operator default is the Enterprise monitor) and
-    # misc-args selects the CSI FA/FB license. Default StorageClasses are
-    # disabled so workloads cannot bypass the csp-managed tier classes.
-    assert all(
-        cluster["spec"]["image"] == "docker.io/portworx/px-pure-csi-driver:26.3.0"
-        for cluster in storage_clusters
-    )
-    assert all(cluster["spec"]["imagePullPolicy"] == "Always" for cluster in storage_clusters)
-    assert all(
-        cluster["metadata"]["annotations"]["portworx.io/misc-args"] == "--oem px-csi"
-        for cluster in storage_clusters
-    )
-    assert all(
-        cluster["metadata"]["annotations"]["portworx.io/disable-storage-class"] == "true"
-        for cluster in storage_clusters
-    )
-    assert all("stringData" not in cluster for cluster in storage_clusters)
+    config_maps = [d for d in definitions if d.get("kind") == "ConfigMap"]
+    assert [c["metadata"]["name"] for c in config_maps] == ["ca-bundle"]
+    assert config_maps[0]["metadata"]["namespace"] == "portworx"
+    assert config_maps[0]["data"]["bundle.pem"] == HUB_SEED[HUB_CA_BUNDLE_KEY]["data"]["bundle.pem"]
 
-    # px-pure-secret exists before the StorageCluster is created.
-    assert index_of_applied(calls, "Secret", "px-pure-secret") < index_of_applied(
-        calls, "StorageCluster", "px-pure-csi"
+    # px-pure-secret exists before the Helm install.
+    assert index_of_applied(calls, "Secret", "px-pure-secret") < next(
+        i for i, call in enumerate(calls) if call["module"] == "helm"
     )
 
-    # The catalog verification and the OLM/Portworx waits all ran.
+    helm_calls = [call for call in calls if call["module"] == "helm"]
+    assert len(helm_calls) == 1
+    helm = helm_calls[0]
+    assert helm["name"] == "csi-driver"
+    assert helm["release_namespace"] == "portworx"
+    assert helm["chart_ref"] == "oci://ghcr.io/osac-project/charts/csi-driver"
+    assert helm["chart_version"] == "1.2.3"
+    assert helm["reuse_values"] is True
+    values = helm["release_values"]
+    assert values["driverName"] == "csi.osac.openshift.io"
+    assert values["namespace"] == "portworx"
+    assert values["controller"]["vendorControllers"] == "lvms=none,pure=none"
+    assert values["controller"]["fulfillment"] == {
+        "endpoint": "fulfillment-api.osac.svc:8000",
+        "issuerUrl": "https://keycloak.example/realms/osac",
+        "credentials": {
+            "secretName": "fulfillment-controller-credentials",
+            "clientIdKey": "client-id",
+            "clientSecretKey": "client-secret",
+        },
+        "allowStub": False,
+        "tls": {
+            "useCABundle": True,
+            "caBundle": {"configMap": "ca-bundle", "key": "bundle.pem"},
+        },
+    }
+    assert values["node"]["vendorSockets"] == (
+        "pure=/var/lib/kubelet/plugins/csi.pure.purestorage.com/csi.sock"
+    )
+    assert values["vendors"]["pure"] == {
+        "enabled": True,
+        "image": {
+            "repository": "docker.io/portworx/px-pure-csi-driver",
+            "tag": "26.3.0",
+        },
+        "config": {"credentialsSecret": "px-pure-secret", "clusterUuid": ""},
+        "node": {
+            "socketPath": "/var/lib/kubelet/plugins/csi.pure.purestorage.com",
+            "sanType": "ISCSI",
+            "clusterName": "",
+        },
+    }
+
+    # The install waits for the meta-driver's CSIDriver and the pods.
     assert any(
-        call.get("kind") == "PackageManifest" and call.get("name") == "portworx-operator"
+        call["module"] == "k8s_info"
+        and call.get("kind") == "CSIDriver"
+        and call.get("name") == "csi.osac.openshift.io"
         for call in calls
     )
-    assert any(call.get("kind") == "ClusterServiceVersion" for call in calls)
     assert any(
-        call.get("kind") == "CustomResourceDefinition"
-        and call.get("name") == "storageclusters.core.libopenstorage.org"
+        call["module"] == "k8s_info"
+        and call.get("kind") == "DaemonSet"
+        and call.get("name") == "csi-driver-pure-node"
         for call in calls
     )
-    assert any(call.get("kind") == "StorageCluster" for call in calls)
     assert any(
-        call.get("kind") == "CSIDriver" and call.get("name") == "pxd.portworx.com"
+        call["module"] == "k8s_info"
+        and call.get("kind") == "Deployment"
+        and call.get("name") == "csi-driver-controller"
         for call in calls
     )
+
+
+def test_install_playbook_merges_prior_vendor_sockets(tmp_path: Path) -> None:
+    """A release already serving another vendor keeps its socket."""
+    release_key = json.dumps(("HelmRelease", "csi-driver", "portworx"))
+    seed = {
+        **HUB_SEED,
+        release_key: {
+            "values": {
+                "node": {
+                    "vendorSockets": (
+                        "vast=/var/lib/kubelet/plugins/csi.vast.vastdata.com/csi.sock"
+                    )
+                }
+            }
+        },
+    }
+    result, calls = run_playbook(
+        tmp_path, "playbook_osac_install_pure_csi_driver.yml", INSTALL_VARS, state_seed=seed
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    helm = next(call for call in calls if call["module"] == "helm")
+    assert helm["release_values"]["node"]["vendorSockets"] == (
+        "pure=/var/lib/kubelet/plugins/csi.pure.purestorage.com/csi.sock,"
+        "vast=/var/lib/kubelet/plugins/csi.vast.vastdata.com/csi.sock"
+    )
+
+
+def test_install_playbook_without_ca_bundle_skips_tls_values(tmp_path: Path) -> None:
+    seed = {HUB_CREDENTIALS_KEY: HUB_SEED[HUB_CREDENTIALS_KEY]}
+    result, calls = run_playbook(
+        tmp_path, "playbook_osac_install_pure_csi_driver.yml", INSTALL_VARS, state_seed=seed
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "was not found on the hub" in result.stdout
+    helm = next(call for call in calls if call["module"] == "helm")
+    assert "tls" not in helm["release_values"]["controller"]["fulfillment"]
+
+
+def test_install_playbook_fails_when_hub_credentials_missing(tmp_path: Path) -> None:
+    result, calls = run_playbook(
+        tmp_path, "playbook_osac_install_pure_csi_driver.yml", INSTALL_VARS
+    )
+    assert result.returncode != 0
+    assert "was not found on the hub" in result.stdout
+    # The failure happens after px-pure-secret but before the Helm install.
+    assert not any(call["module"] == "helm" for call in calls)
 
 
 def test_install_playbook_refuses_unowned_secret(tmp_path: Path) -> None:
@@ -297,188 +472,157 @@ def test_install_playbook_refuses_unowned_secret(tmp_path: Path) -> None:
     result, calls = run_playbook(
         tmp_path,
         "playbook_osac_install_pure_csi_driver.yml",
-        {
-            "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-            "pure_storage_flashblade_mgmt_endpoint": "flashblade-mgmt.example.com",
-            "pure_storage_flashblade_nfs_endpoint": "flashblade-nfs.example.com",
-            "pure_storage_flashblade_api_token": secrets.token_hex(16),
-            "pure_storage_realm": "demo-realm",
-            "pure_storage_csi_target_namespace": "portworx",
-        },
+        INSTALL_VARS,
         state_seed=seeded_secret,
     )
     assert result.returncode != 0
     assert "was not created by this playbook" in result.stdout
     # The ownership preflight runs before the first mutation: a rejected run
-    # must not have created the Subscription, namespaces or StorageCluster.
+    # must not have created namespaces or the Helm release.
     assert applied_definitions(calls) == []
+    assert not any(call["module"] == "helm" for call in calls)
+
+
+STORAGECLASS_VARS = {
+    "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
+    "pure_storage_csp_storage_tiers": [{"name": "gold"}, {"name": "silver"}],
+}
 
 
 def test_storageclasses_playbook_requires_registered_driver(tmp_path: Path) -> None:
-    """Class creation refuses to run while the driver is not registered."""
-    result, calls = run_playbook(tmp_path, "playbook_osac_create_pure_csp_storageclasses.yml", {
-        "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-        "pure_storage_csp_storage_tiers": [{"name": "gold"}],
-    })
+    result, calls = run_playbook(
+        tmp_path,
+        "playbook_osac_create_pure_csp_storageclasses.yml",
+        STORAGECLASS_VARS,
+    )
     assert result.returncode != 0
-    assert "is not registered on the target cluster" in result.stdout
-    assert not any(d.get("kind") == "StorageClass" for d in applied_definitions(calls))
+    assert "csi.osac.openshift.io" in result.stdout
+    assert "playbook_osac_install_pure_csi_driver.yml" in result.stdout
+    assert applied_definitions(calls) == []
 
 
 def test_storageclasses_playbook_creates_csp_owned_classes(tmp_path: Path) -> None:
-    """One csp-managed labeled StorageClass is created per input tier."""
-    seeded_driver = {
-        json.dumps(("CSIDriver", "pxd.portworx.com", None)): {
-            "kind": "CSIDriver",
-            "metadata": {"name": "pxd.portworx.com"},
-        }
-    }
     result, calls = run_playbook(
         tmp_path,
         "playbook_osac_create_pure_csp_storageclasses.yml",
-        {
-            "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-            "pure_storage_csp_storage_tiers": [
-                {"name": "gold"},
-                {
-                    "name": "silver",
-                    "storageclass_name": "custom-silver",
-                    "parameters": {"pure_nfs_server": "flashblade-nfs.example.com"},
-                },
-            ],
-        },
-        state_seed=seeded_driver,
+        STORAGECLASS_VARS,
+        state_seed=seeded_storageclasses([]),
     )
     assert result.returncode == 0, result.stdout + result.stderr
-
-    classes = [d for d in applied_definitions(calls) if d.get("kind") == "StorageClass"]
-    assert sorted(c["metadata"]["name"] for c in classes) == [
-        "custom-silver", "pure-nfs-csp-managed-gold",
+    definitions = applied_definitions(calls)
+    classes = sorted(definitions, key=lambda d: d["metadata"]["name"])
+    assert [sc["metadata"]["name"] for sc in classes] == [
+        "pure-nfs-csp-managed-gold",
+        "pure-nfs-csp-managed-silver",
     ]
-    by_name = {c["metadata"]["name"]: c for c in classes}
-    assert by_name["pure-nfs-csp-managed-gold"]["metadata"]["labels"] == {
-        "osac.openshift.io/tenant": "csp-managed",
-        "osac.openshift.io/storage-tier": "gold",
-    }
-    assert by_name["pure-nfs-csp-managed-gold"]["provisioner"] == "pxd.portworx.com"
-    assert by_name["pure-nfs-csp-managed-gold"]["mountOptions"] == ["nfsvers=4.1"]
-    assert by_name["pure-nfs-csp-managed-gold"]["parameters"] == {}
-    assert by_name["custom-silver"]["parameters"] == {"pure_nfs_server": "flashblade-nfs.example.com"}
-    assert by_name["custom-silver"]["metadata"]["labels"]["osac.openshift.io/storage-tier"] == "silver"
-    assert all(c["metadata"]["labels"]["osac.openshift.io/tenant"] == "csp-managed" for c in classes)
+    for sc in classes:
+        tier = "gold" if sc["metadata"]["name"].endswith("gold") else "silver"
+        assert sc["metadata"]["labels"] == {
+            "osac.openshift.io/tenant": "csp-managed",
+            "osac.openshift.io/storage-tier": tier,
+        }
+        assert sc["provisioner"] == "csi.osac.openshift.io"
+        assert sc["parameters"] == {"osac.tier": tier, "tenant": "csp-managed"}
+        assert sc["mountOptions"] == ["nfsvers=4.1"]
+        assert sc["reclaimPolicy"] == "Delete"
+        assert sc["volumeBindingMode"] == "WaitForFirstConsumer"
 
 
 def test_storageclasses_playbook_refuses_foreign_class(tmp_path: Path) -> None:
-    """A pre-existing unlabelled StorageClass is never taken over."""
-    seeded = {
-        json.dumps(("CSIDriver", "pxd.portworx.com", None)): {
-            "kind": "CSIDriver",
-            "metadata": {"name": "pxd.portworx.com"},
-        },
-        json.dumps(("StorageClass", "pure-nfs-csp-managed-gold", None)): {
-            "kind": "StorageClass",
-            "metadata": {"name": "pure-nfs-csp-managed-gold"},
-            "provisioner": "foreign.example.com",
-        },
+    foreign = {
+        "apiVersion": "storage.k8s.io/v1",
+        "kind": "StorageClass",
+        "metadata": {"name": "pure-nfs-csp-managed-gold"},
+        "provisioner": "pxd.portworx.com",
     }
     result, calls = run_playbook(
         tmp_path,
         "playbook_osac_create_pure_csp_storageclasses.yml",
-        {
-            "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-            "pure_storage_csp_storage_tiers": [{"name": "gold"}],
-        },
-        state_seed=seeded,
+        STORAGECLASS_VARS,
+        state_seed=seeded_storageclasses([foreign]),
     )
     assert result.returncode != 0
     assert "pure-nfs-csp-managed-gold" in result.stdout
-    assert "never reconciles a StorageClass it did not create" in result.stdout
-    assert not any(d.get("kind") == "StorageClass" for d in applied_definitions(calls))
-
-
-def test_install_playbook_accepts_kubeconfig_content(tmp_path: Path) -> None:
-    """Survey-style kubeconfig content is written to a temp file and used."""
-    kubeconfig_content = (
-        "apiVersion: v1\nkind: Config\nclusters: []\ncontexts: []\n"
-    )
-    result, calls = run_playbook(tmp_path, "playbook_osac_install_pure_csi_driver.yml", {
-        "remote_cluster_kubeconfig": kubeconfig_content,
-        "pure_storage_flashblade_mgmt_endpoint": "flashblade-mgmt.example.com",
-        "pure_storage_flashblade_nfs_endpoint": "flashblade-nfs.example.com",
-        "pure_storage_flashblade_api_token": secrets.token_hex(16),
-        "pure_storage_realm": "demo-realm",
-        "pure_storage_csi_target_namespace": "portworx",
-    })
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert calls
-    used = {call["kubeconfig"] for call in calls}
-    assert len(used) == 1
-    [kubeconfig_path] = used
-    assert Path(kubeconfig_path).read_text() == kubeconfig_content
-    assert kubeconfig_path != kubeconfig_content
-
-
-def test_install_playbook_falls_back_to_worker_mounted_kubeconfig(tmp_path: Path) -> None:
-    """Without a survey kubeconfig the worker's mounted path is used."""
-    result, calls = run_playbook(
-        tmp_path,
-        "playbook_osac_install_pure_csi_driver.yml",
-        {
-            "pure_storage_flashblade_mgmt_endpoint": "flashblade-mgmt.example.com",
-            "pure_storage_flashblade_nfs_endpoint": "flashblade-nfs.example.com",
-            "pure_storage_flashblade_api_token": secrets.token_hex(16),
-            "pure_storage_realm": "demo-realm",
-            "pure_storage_csi_target_namespace": "portworx",
-        },
-        env_overrides={"OSAC_REMOTE_CLUSTER_KUBECONFIG": "/etc/osac/remote-cluster-kubeconfig"},
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert calls
-    assert all(
-        call["kubeconfig"] == "/etc/osac/remote-cluster-kubeconfig" for call in calls
-    )
+    assert "csp-managed label" in result.stdout
+    assert applied_definitions(calls) == []
 
 
 def test_storageclasses_playbook_parses_json_tier_string(tmp_path: Path) -> None:
-    """The survey's JSON tier string is parsed into the tier list."""
-    seeded_driver = {
-        json.dumps(("CSIDriver", "pxd.portworx.com", None)): {
-            "kind": "CSIDriver",
-            "metadata": {"name": "pxd.portworx.com"},
-        }
+    vars = {
+        **STORAGECLASS_VARS,
+        "pure_storage_csp_storage_tiers": json.dumps(
+            [{"name": "gold", "parameters": {"pure_nfs_policy": "tenant-gold"}}]
+        ),
     }
     result, calls = run_playbook(
         tmp_path,
         "playbook_osac_create_pure_csp_storageclasses.yml",
-        {
-            "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-            "pure_storage_csp_storage_tiers": json.dumps([
-                {"name": "gold"},
-                {"name": "silver", "storageclass_name": "custom-silver"},
-            ]),
-        },
-        state_seed=seeded_driver,
+        vars,
+        state_seed=seeded_storageclasses([]),
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    classes = [d for d in applied_definitions(calls) if d.get("kind") == "StorageClass"]
-    assert sorted(c["metadata"]["name"] for c in classes) == [
-        "custom-silver", "pure-nfs-csp-managed-gold",
-    ]
+    [sc] = applied_definitions(calls)
+    assert sc["metadata"]["name"] == "pure-nfs-csp-managed-gold"
+    assert sc["parameters"] == {
+        "osac.tier": "gold",
+        "tenant": "csp-managed",
+        "pure_nfs_policy": "tenant-gold",
+    }
 
 
 def test_storageclasses_playbook_rejects_duplicate_effective_names(tmp_path: Path) -> None:
-    """Two tiers resolving to one StorageClass name abort before any write."""
+    vars = {
+        **STORAGECLASS_VARS,
+        "pure_storage_csp_storage_tiers": [
+            {"name": "gold"},
+            {"name": "silver", "storageclass_name": "pure-nfs-csp-managed-gold"},
+        ],
+    }
     result, calls = run_playbook(
         tmp_path,
         "playbook_osac_create_pure_csp_storageclasses.yml",
-        {
-            "remote_cluster_kubeconfig": "/fixture/workload.kubeconfig",
-            "pure_storage_csp_storage_tiers": [
-                {"name": "gold"},
-                {"name": "gold"},
-            ],
-        },
+        vars,
+        state_seed=seeded_storageclasses([]),
     )
     assert result.returncode != 0
     assert "duplicate StorageClass names" in result.stdout
-    assert calls == []
+    assert applied_definitions(calls) == []
+
+
+def test_install_playbook_accepts_kubeconfig_content(tmp_path: Path) -> None:
+    kubeconfig = tmp_path / "delivered.kubeconfig"
+    kubeconfig.write_text("apiVersion: v1\nkind: Config\n")
+    vars = {
+        **INSTALL_VARS,
+        "remote_cluster_kubeconfig": kubeconfig.read_text(),
+    }
+    result, calls = run_playbook(
+        tmp_path, "playbook_osac_install_pure_csi_driver.yml", vars, state_seed=HUB_SEED
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    kubeconfig_arg = next(call["kubeconfig"] for call in calls)
+    assert kubeconfig_arg.endswith(".kubeconfig")
+    assert Path(kubeconfig_arg).read_text() == kubeconfig.read_text()
+
+
+def test_install_playbook_falls_back_to_worker_mounted_kubeconfig(tmp_path: Path) -> None:
+    mounted = tmp_path / "mounted.kubeconfig"
+    mounted.write_text("apiVersion: v1\nkind: Config\n")
+    vars = {k: v for k, v in INSTALL_VARS.items() if k != "remote_cluster_kubeconfig"}
+    result, calls = run_playbook(
+        tmp_path,
+        "playbook_osac_install_pure_csi_driver.yml",
+        vars,
+        state_seed=HUB_SEED,
+        env_overrides={"OSAC_REMOTE_CLUSTER_KUBECONFIG": str(mounted)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # Every target-cluster call uses the worker-mounted kubeconfig; only the
+    # hub-side reads use the ambient context (kubeconfig None).
+    assert {call["kubeconfig"] for call in calls} == {str(mounted), None}
+    assert all(
+        call["kubeconfig"] is None
+        for call in calls
+        if call["module"] == "k8s_info"
+        and call.get("name") in ("fulfillment-controller-credentials", "ca-bundle")
+    )

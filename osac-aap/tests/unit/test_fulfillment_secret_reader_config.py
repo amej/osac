@@ -202,6 +202,10 @@ def test_pure_csp_admin_surveys_live_on_their_templates(controller_config):
         "pure_storage_flashblade_api_token",
         "pure_storage_realm",
         "pure_storage_csi_target_namespace",
+        "pure_storage_csi_fulfillment_endpoint",
+        "pure_storage_csi_fulfillment_issuer_url",
+        "pure_storage_csi_fulfillment_credentials_namespace",
+        "pure_storage_csi_chart_version",
         "remote_cluster_kubeconfig",
     }
     assert questions["pure_storage_flashblade_api_token"]["type"] == "password"
@@ -209,7 +213,22 @@ def test_pure_csp_admin_surveys_live_on_their_templates(controller_config):
     assert questions["pure_storage_flashblade_api_token"]["required"] is True
     assert questions["remote_cluster_kubeconfig"]["secret"] is True
     assert questions["remote_cluster_kubeconfig"]["required"] is False
-    assert all(q["required"] for name, q in questions.items() if name != "remote_cluster_kubeconfig")
+    # The fulfillment wiring is required as an atomic pair; the credentials
+    # namespace and chart version have role defaults and stay optional.
+    assert questions["pure_storage_csi_fulfillment_endpoint"]["required"] is True
+    assert questions["pure_storage_csi_fulfillment_issuer_url"]["required"] is True
+    assert questions["pure_storage_csi_fulfillment_credentials_namespace"]["required"] is False
+    assert questions["pure_storage_csi_chart_version"]["required"] is False
+    assert all(
+        q["required"]
+        for name, q in questions.items()
+        if name
+        not in (
+            "remote_cluster_kubeconfig",
+            "pure_storage_csi_fulfillment_credentials_namespace",
+            "pure_storage_csi_chart_version",
+        )
+    )
 
     classes = by_name["test-prefix-create-pure-csp-storageclasses"]
     assert classes["survey_enabled"] is True

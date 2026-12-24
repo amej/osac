@@ -1,26 +1,55 @@
 ---
-# CSP-admin installation of the Portworx PX-CSI driver for Pure FlashBlade
-# NFS on the selected VMaaS target cluster — the OpenShift cluster where
-# tenant VMs run and where VM-disk StorageClasses live. This is never a
-# CaaS/ClusterOrder guest cluster: guest-cluster storage is a separate path
-# and does not run the provider-native install.
+# CSP-admin installation of the OSAC CSI driver (meta-driver) with the Pure
+# FlashBlade NFS backend on the selected VMaaS target cluster — the
+# OpenShift cluster where tenant VMs run and where VM-disk StorageClasses
+# live. This is never a CaaS/ClusterOrder guest cluster: guest-cluster
+# storage is a separate path.
+#
+# This is the meta-driver variant of the CSP-admin Pure install. The
+# sibling `purecsi` branch installs the vendor's PX-CSI natively (Portworx
+# Operator + StorageCluster) and its StorageClasses provision through
+# pxd.portworx.com directly. This branch instead installs the OSAC CSI
+# routing driver: StorageClasses provision through csi.osac.openshift.io,
+# CreateVolume is delegated to the fulfillment Volume API, and the hub-side
+# operator (PureVendorProvisioner, pure=none route) issues the vendor CSI
+# calls against the per-tenant Pure controller on the hub. The pure node
+# plugin (px-pure-csi-driver image) runs on the target as a socket-served
+# DaemonSet behind the OSAC node plugin.
+#
+# DEVIATION from the vendor's officially supported PX-CSI install (Portworx
+# Operator + StorageCluster, per the Portworx CSI docs): this playbook
+# deploys derived PX-CSI components through the OSAC csi-driver chart
+# instead of the operator. Every deviation is documented inline in the
+# pure_storage role tasks and README.
+#
+# Hub-side prerequisites this playbook does NOT install: a reachable
+# fulfillment-service, the osac-operator with the PureVendorProvisioner,
+# the per-tenant Pure controllers (pure_storage setup.yaml), and the
+# fulfillment-controller-credentials Secret in the platform namespace.
 #
 # Run explicitly by a CSP administrator; OSAC tenant onboarding never
 # triggers this playbook. See the pure_storage role README.md for
-# prerequisites (node NFS client, FlashBlade reachability, catalog
-# verification) — this playbook does not auto-remediate them.
+# prerequisites (node NFS client, FlashBlade reachability, fulfillment
+# reachability from the target cluster) — this playbook does not
+# auto-remediate them.
 #
 # Required extra vars:
 #   pure_storage_flashblade_mgmt_endpoint — FlashBlade management API endpoint
 #   pure_storage_flashblade_nfs_endpoint  — FlashBlade NFS data endpoint
 #   pure_storage_flashblade_api_token     — Realm-scoped API token (never logged)
 #   pure_storage_realm                    — FlashBlade Realm for the filesystems
-#   pure_storage_csi_target_namespace     — namespace for StorageCluster + px-pure-secret
- #   remote_cluster_kubeconfig (or pure_storage_csi_kubeconfig) — target cluster
- #
+#   pure_storage_csi_target_namespace     — namespace for the driver + px-pure-secret
+#   pure_storage_csi_fulfillment_endpoint — fulfillment-service gRPC endpoint
+#   pure_storage_csi_fulfillment_issuer_url — OIDC issuer URL
+#   remote_cluster_kubeconfig (or pure_storage_csi_kubeconfig) — target cluster
+#
 # Optional:
 #   pure_storage_csi_kubeconfig_insecure — skip TLS verification for the
 #     target kubeconfig when its API certificate does not match its CA (default false)
+#   pure_storage_csi_fulfillment_credentials_namespace — hub platform
+#     namespace holding fulfillment-controller-credentials (default osac)
+#   pure_storage_csi_chart_version — csi-driver chart version override
+#     (default: OSAC_CSI_DRIVER_CHART_VERSION on the job pod)
 #
 # The target kubeconfig may be passed three ways, in this precedence:
 #   1. remote_cluster_kubeconfig / pure_storage_csi_kubeconfig as a file path
@@ -29,7 +58,7 @@
 #      install-pure-csi-driver survey passes content, not a path);
 #   3. the storage-operations worker's mounted OSAC_REMOTE_CLUSTER_KUBECONFIG
 #      (REMOTE_CLUSTER_KUBECONFIG_SECRET_NAME), when the survey field is empty.
-- name: Install the Pure CSI driver (Portworx PX-CSI) on the selected VMaaS target cluster
+- name: Install the OSAC CSI driver with the Pure backend on the selected VMaaS target cluster
   hosts: localhost
   connection: local
   gather_facts: false
@@ -45,6 +74,10 @@
     kubernetes.core.k8s_info:
       kubeconfig: "{{ pure_storage_csi_kubeconfig }}"
       validate_certs: "{{ false if (pure_storage_csi_kubeconfig_insecure | default(false) | bool) else omit }}"
+    kubernetes.core.helm:
+      kubeconfig: "{{ pure_storage_csi_kubeconfig }}"
+    kubernetes.core.helm_info:
+      kubeconfig: "{{ pure_storage_csi_kubeconfig }}"
 
   pre_tasks:
     - name: Resolve the target kubeconfig from content, path or worker mount
@@ -76,7 +109,7 @@
           the AAP controller's default context implicitly.
 
   tasks:
-    - name: Run the CSP-admin PX-CSI install tasks
+    - name: Run the CSP-admin OSAC CSI driver install tasks
       ansible.builtin.include_role:
         name: osac.templates.pure_storage
         tasks_from: install.yml

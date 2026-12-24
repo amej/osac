@@ -1,21 +1,35 @@
 ---
-# CSP-owned StorageClass creation for Pure FlashBlade NFS through the
-# Portworx PX-CSI driver, on the selected VMaaS target cluster (the
+# CSP-owned StorageClass creation for Pure FlashBlade NFS through the OSAC
+# CSI driver (meta-driver), on the selected VMaaS target cluster (the
 # OpenShift cluster where tenant VMs run — never a CaaS/ClusterOrder guest
 # cluster). Run explicitly by a CSP administrator via
 # playbook_osac_create_pure_csp_storageclasses.yml, after the driver is
 # installed with install.yml. Classes carry the csp-managed tenant label so
 # OSAC discovers them read-only; OSAC never manages or deletes them.
 #
+# MODEL: the classes provision through csi.osac.openshift.io. CreateVolume
+# is delegated to the fulfillment Volume API, which resolves the tier
+# (osac.tier) and provisions through the hub-side PureVendorProvisioner;
+# the pure node plugin performs the mount. This is the meta-driver
+# contract: osac.tier + tenant parameters are what the driver forwards to
+# fulfillment — they replace the vendor-provisioner parameters the sibling
+# `purecsi` branch writes (pure_nfs_server, CSI secret references, ...).
+#
+# OPEN DESIGN QUESTION (flagged for review, not resolved here): the tenant
+# parameter is the shared-tenancy pseudo-tenant "csp-managed". The
+# meta-driver forwards it to fulfillment as the volume's tenant identity;
+# whether fulfillment scopes and authorizes a csp-managed Volume request —
+# and which hub-side Pure controller serves it — is exactly what this
+# variant must settle against the dedicated-tenancy Volume API.
+#
 # Required inputs (validated first):
 #   pure_storage_csp_storage_tiers — non-empty list of tiers; each item needs
 #     'name'. Optional per item: 'storageclass_name' (default
-#     pure-nfs-csp-managed-<name>), 'parameters' (StorageClass parameters),
-#     'mount_options'.
+#     pure-nfs-csp-managed-<name>), 'parameters' (extra StorageClass
+#     parameters), 'mount_options'.
 #
-# The StorageClass parameter set must be confirmed against the PX-CSI vendor
-# documentation for the OpenShift/PX-CSI/Purity combination on the target
-# cluster before relying on any defaults; see the role README.md.
+# Tier names must match the StorageTier names registered in OSAC: osac.tier
+# is the key fulfillment resolves the volume against.
 
 # The AAP survey delivers the tiers as a JSON string; -e runs can pass a
 # list directly. Extra vars outrank set_fact, so the normalization must
@@ -56,21 +70,24 @@
       {%- endfor -%}
       {{ names }}
 
-- name: Require the PX-CSI driver to be registered before creating classes
+# The driver gate checks the meta-driver's CSIDriver: without it the
+# classes would bind PVCs to a provisioner that cannot serve them, and
+# every PVC would sit pending with no error until the driver appears.
+- name: Require the OSAC CSI driver to be registered before creating classes
   kubernetes.core.k8s_info:
     api_version: storage.k8s.io/v1
     kind: CSIDriver
-    name: "{{ pure_storage_csi_provisioner }}"
+    name: "{{ pure_storage_osac_csi_driver_name }}"
   register: _pure_csp_csi_driver_check
 
-- name: Fail when the PX-CSI driver is not registered
+- name: Fail when the OSAC CSI driver is not registered
   when: _pure_csp_csi_driver_check.resources | length == 0
   ansible.builtin.fail:
     msg: >-
-      CSIDriver {{ pure_storage_csi_provisioner }} is not registered on the
-      target cluster. Install the driver first with
+      CSIDriver {{ pure_storage_osac_csi_driver_name }} is not registered on
+      the target cluster. Install the driver first with
       playbook_osac_install_pure_csi_driver.yml, or verify an existing
-      installation with: kubectl get csidriver {{ pure_storage_csi_provisioner }}
+      installation with: kubectl get csidriver {{ pure_storage_osac_csi_driver_name }}
 
 - name: Read existing StorageClasses for the requested tier names
   kubernetes.core.k8s_info:
@@ -108,6 +125,10 @@
       StorageClass it did not create; have the owner remove or rename them
       first.
 
+# osac.tier and tenant are the meta-driver contract (fulfillment resolves
+# and scopes the volume by them); extra parameters from the tier entry are
+# passed through unchanged for vendor-specific needs. WaitForFirstConsumer
+# and Delete follow the platform's own csi_driver_install class conventions.
 - name: Ensure one CSP-owned StorageClass per tier
   kubernetes.core.k8s:
     state: present
@@ -119,9 +140,12 @@
         labels:
           osac.openshift.io/tenant: csp-managed
           osac.openshift.io/storage-tier: "{{ item.name }}"
-      provisioner: "{{ pure_storage_csi_provisioner }}"
-      parameters: "{{ item.parameters | default({}) }}"
+      provisioner: "{{ pure_storage_osac_csi_driver_name }}"
+      parameters: "{{ {'osac.tier': item.name, 'tenant': 'csp-managed'}
+                     | combine(item.parameters | default({})) }}"
       mountOptions: "{{ item.mount_options | default([pure_storage_nfs_version]) }}"
+      reclaimPolicy: Delete
+      volumeBindingMode: WaitForFirstConsumer
   loop: "{{ _pure_csp_storage_tiers }}"
   loop_control:
     label: "{{ item.name }}"

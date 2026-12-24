@@ -79,40 +79,67 @@ pure_storage_nfs_version: "nfsvers=4.1"
 # TLS certificate validation for FlashBlade API
 pure_storage_validate_certs: "{{ lookup('env', 'PURE_VALIDATE_CERTS') | default('true', true) | bool }}"
 
-# ── CSP-admin Portworx PX-CSI install (install.yml / storageclass.yml) ──
-# These are used only by the CSP-admin entry points, never by tenant
-# onboarding. Verify the package, catalog source and channel on the target
-# OpenShift cluster (oc get packagemanifest portworx-operator) before relying
-# on these defaults; the install tasks re-verify them at runtime and fail with
-# an actionable message on mismatch.
-pure_storage_csi_operator_package: portworx-operator
-pure_storage_csi_operator_channel: stable
-pure_storage_csi_operator_catalog_source: certified-operators
-pure_storage_csi_operator_catalog_namespace: openshift-marketplace
+# ── CSP-admin OSAC CSI driver install with the Pure backend ──
+# These are used only by the CSP-admin entry points (install.yml /
+# storageclass.yml), never by tenant onboarding. This branch installs the
+# OSAC CSI routing driver (csi.osac.openshift.io) with the pure vendor
+# plugin; the sibling `purecsi` branch installs the vendor's PX-CSI
+# natively (Portworx Operator + StorageCluster) instead.
 
-# Namespace receiving the Portworx Operator Subscription. The certified
-# Portworx CSV supports AllNamespaces only, so its Subscription stays
-# isolated from unrelated operator InstallPlans in openshift-operators.
-pure_storage_csi_operator_namespace: portworx-operator
-pure_storage_csi_operator_group: portworx-operator-group
+# CSIDriver name the meta-driver registers and the CSP StorageClasses use.
+pure_storage_osac_csi_driver_name: "csi.osac.openshift.io"
 
-# Target namespace for the StorageCluster and px-pure-secret. Unlike the
-# settings above this has no default: install.yml fails fast when the CSP
-# admin has not set pure_storage_csi_target_namespace explicitly.
+# Helm release name and chart source. The release name matches the
+# operator-driven csi_driver_install role so a single-cluster (SNO)
+# deployment that also dispatches that role converges on the same release
+# instead of installing a second driver.
+pure_storage_csi_release_name: "csi-driver"
+pure_storage_csi_chart_registry: "oci://ghcr.io/osac-project/charts"
+pure_storage_csi_chart_ref: >-
+  {{ lookup('env', 'OSAC_CSI_DRIVER_CHART_REF')
+     | default(pure_storage_csi_chart_registry ~ '/csi-driver', true) }}
+pure_storage_csi_chart_version: "{{ lookup('env', 'OSAC_CSI_DRIVER_CHART_VERSION') }}"
 
-# Resources created by install.yml.
+# Target namespace for the driver release, px-pure-secret and the copied
+# fulfillment credentials. Unlike the settings above this has no default:
+# install.yml fails fast when the CSP admin has not set
+# pure_storage_csi_target_namespace explicitly. On a single-cluster
+# deployment use osac-csi to match the operator-driven csi_driver_install
+# namespace.
+
+# Vendor plugin image, pinned verbatim per the vendor's distribution.
+# Verify the tag against the vendor's compatibility matrix for the target
+# Purity//FB version before relying on this default; air-gapped targets
+# mirror the image and override the repository.
+pure_storage_csi_image_repository: docker.io/portworx/px-pure-csi-driver
+pure_storage_csi_image_tag: "26.3.0"
+
+# FlashBlade credentials Secret consumed by the pure node plugin through
+# vendors.pure.config.credentialsSecret. The name and the pure.json payload
+# match the vendor-documented px-pure-secret exactly.
 pure_storage_csi_secret_name: px-pure-secret
-pure_storage_storagecluster_name: px-pure-csi
 
-# PX-CSI driver image for StorageCluster spec.image. The vendor's documented
-# install selects PX-CSI — not Portworx Enterprise — by setting spec.image to
-# the PX-CSI driver image (StorageCluster CRD reference: spec.image, "the
-# Portworx monitor image", default None); an empty spec deploys the
-# Enterprise monitor image instead. Verify the tag against the vendor's
-# compatibility matrix for the target Purity//FB version before relying on
-# this default, and keep it aligned with pure_storage_controller_image so
-# the target-cluster node plugin and the hub per-tenant controller run the
-# same driver build. Air-gapped targets mirror the image and override this
-# with the registry-local reference.
-pure_storage_csi_image: docker.io/portworx/px-pure-csi-driver:26.3.0
-pure_storage_csi_image_pull_policy: Always
+# DEVIATION from the vendor method: the node plugin serves this unix socket
+# for the OSAC node plugin to dial instead of registering pxd.portworx.com
+# through a registrar sidecar. This value joins the hand-synced socket-path
+# copies (the chart values, the csi_driver_install service role, the
+# osac_csi_storage template role, the integration targets, and now here);
+# there is no automated drift check.
+pure_storage_csi_node_socket_path: /var/lib/kubelet/plugins/csi.pure.purestorage.com
+
+# Advertise only providers with a registered provisioner: pure routes
+# "none" (the hub operator dials the per-tenant Pure controller), lvms is
+# the chart's node-local no-op. The chart default additionally advertises
+# vast/netapp hub Services that do not exist on a VMaaS target cluster.
+pure_storage_csi_vendor_controllers: "lvms=none,pure=none"
+
+# Fulfillment wiring for the driver controller. The endpoint and issuer URL
+# are required together (the controller runs with allowStub false); the
+# credentials Secret and CA bundle ConfigMap are read from the hub platform
+# namespace and copied into the driver namespace on the target cluster.
+pure_storage_csi_fulfillment_endpoint: ""
+pure_storage_csi_fulfillment_issuer_url: ""
+pure_storage_csi_fulfillment_credentials_namespace: "osac"
+pure_storage_csi_fulfillment_credentials_secret_name: fulfillment-controller-credentials
+pure_storage_csi_fulfillment_ca_bundle_config_map: ca-bundle
+pure_storage_csi_fulfillment_ca_bundle_key: bundle.pem

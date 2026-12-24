@@ -709,20 +709,23 @@ controller_templates: # noqa: var-naming[no-role-prefix]
     # roles/aap/tasks/main.yml. Keep the key so re-enabling rebinds it here.
     credentials: "{{ [aap_flashblade_admin_credential_name] if aap_flashblade_admin_enabled | bool else [] }}"
     verbosity: 0
-  # Admin-only CSP install of the Portworx PX-CSI driver for Pure FlashBlade
-  # NFS on the selected VMaaS target cluster. Launched manually by a CSP
-  # administrator; never part of any tenant workflow and never triggered by
-  # OSAC tenant onboarding. The FlashBlade inputs arrive through the survey
-  # (the password field masks the API token; the kubeconfig textarea is
-  # marked secret); the playbook also accepts the storage-operations
-  # worker's mounted OSAC_REMOTE_CLUSTER_KUBECONFIG as the target kubeconfig.
-  # The survey lives directly on this entry because the vendored
+  # Admin-only CSP install of the OSAC CSI driver (meta-driver) with the
+  # Pure FlashBlade NFS backend on the selected VMaaS target cluster — the
+  # meta-driver variant of the CSP-admin Pure install; the sibling purecsi
+  # branch installs the vendor's PX-CSI natively instead. Launched manually
+  # by a CSP administrator; never part of any tenant workflow and never
+  # triggered by OSAC tenant onboarding. The FlashBlade and fulfillment
+  # inputs arrive through the survey (the password field masks the API
+  # token; the kubeconfig textarea is marked secret); the playbook also
+  # accepts the storage-operations worker's mounted
+  # OSAC_REMOTE_CLUSTER_KUBECONFIG as the target kubeconfig. The survey
+  # lives directly on this entry because the vendored
   # controller_job_templates role reads survey_enabled/survey_spec from each
   # controller_templates item.
   #
   # Concurrency: allow_simultaneous is false because the install takes over
-  # the Portworx Operator Subscription, px-pure-secret and StorageCluster;
-  # concurrent runs would race on the same objects.
+  # the csi-driver Helm release, px-pure-secret and the copied fulfillment
+  # credentials; concurrent runs would race on the same objects.
   - name: "{{ aap_prefix }}-install-pure-csi-driver"
     project: "{{ aap_prefix }}"
     organization: "{{ aap_organization_name }}"
@@ -739,7 +742,7 @@ controller_templates: # noqa: var-naming[no-role-prefix]
     survey_enabled: true
     survey_spec:
       name: "Install Pure CSI driver survey"
-      description: "FlashBlade inputs and target-cluster kubeconfig for the CSP-admin PX-CSI install"
+      description: "FlashBlade and fulfillment inputs plus the target-cluster kubeconfig for the CSP-admin OSAC CSI driver install"
       spec:
         - question_name: "pure_storage_flashblade_mgmt_endpoint"
           question_description: "FlashBlade management API endpoint"
@@ -779,12 +782,48 @@ controller_templates: # noqa: var-naming[no-role-prefix]
           default: ""
           new_question: true
         - question_name: "pure_storage_csi_target_namespace"
-          question_description: "Namespace for the StorageCluster and px-pure-secret on the target cluster"
+          question_description: "Namespace for the csi-driver release and px-pure-secret on the target cluster"
           required: true
           type: "text"
           variable: "pure_storage_csi_target_namespace"
           min: 0
           max: 253
+          default: ""
+          new_question: true
+        - question_name: "pure_storage_csi_fulfillment_endpoint"
+          question_description: "Fulfillment-service gRPC endpoint reachable from the target cluster"
+          required: true
+          type: "text"
+          variable: "pure_storage_csi_fulfillment_endpoint"
+          min: 0
+          max: 1024
+          default: ""
+          new_question: true
+        - question_name: "pure_storage_csi_fulfillment_issuer_url"
+          question_description: "OIDC issuer URL for the fulfillment client_credentials grant"
+          required: true
+          type: "text"
+          variable: "pure_storage_csi_fulfillment_issuer_url"
+          min: 0
+          max: 1024
+          default: ""
+          new_question: true
+        - question_name: "pure_storage_csi_fulfillment_credentials_namespace"
+          question_description: "Hub platform namespace holding fulfillment-controller-credentials (default osac)"
+          required: false
+          type: "text"
+          variable: "pure_storage_csi_fulfillment_credentials_namespace"
+          min: 0
+          max: 253
+          default: ""
+          new_question: true
+        - question_name: "pure_storage_csi_chart_version"
+          question_description: "csi-driver chart version override; leave empty to use OSAC_CSI_DRIVER_CHART_VERSION from the release pipeline"
+          required: false
+          type: "text"
+          variable: "pure_storage_csi_chart_version"
+          min: 0
+          max: 64
           default: ""
           new_question: true
         - question_name: "remote_cluster_kubeconfig"
@@ -798,9 +837,10 @@ controller_templates: # noqa: var-naming[no-role-prefix]
           new_question: true
           secret: true
   # Admin-only creation of CSP-owned StorageClasses for Pure FlashBlade NFS
-  # through PX-CSI. Run manually after install-pure-csi-driver; OSAC
-  # discovers the resulting classes read-only (csp-managed labels) and never
-  # manages or deletes them. allow_simultaneous is false to keep concurrent
+  # through the OSAC CSI driver (meta-driver). Run manually after
+  # install-pure-csi-driver; OSAC discovers the resulting classes read-only
+  # (csp-managed labels) and never manages or deletes them.
+  # allow_simultaneous is false to keep concurrent
   # tier lists from racing on the same StorageClass names.
   - name: "{{ aap_prefix }}-create-pure-csp-storageclasses"
     project: "{{ aap_prefix }}"
